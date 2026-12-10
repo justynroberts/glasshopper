@@ -1,12 +1,19 @@
 #pragma once
 #include <stdint.h>
 
-// Pattern data shared by the sequencer (reads, core 0) and the UI (writes,
+// Project data shared by the sequencer (reads, core 0) and the UI (writes,
 // core 1). Fields are single bytes so a concurrent read never sees a torn
 // value; a step edited mid-tick simply takes effect on the next pass.
+//
+// A project has 16 tracks (sound settings) and 16 patterns. Each pattern
+// holds, per track, its own steps, length and rate. A chain of pattern
+// numbers makes a song.
 
 constexpr int kTracks = 16;
-constexpr int kSteps = 16;
+constexpr int kPatterns = 16;
+constexpr int kSteps = 64;  // per track per pattern: four pages of 16
+constexpr int kPageSteps = 16;
+constexpr int kChainMax = 64;
 constexpr int kPpqn = 96;                 // engine resolution
 constexpr int kTicksPer16th = kPpqn / 4;  // 24
 constexpr uint8_t kNoProgram = 0xFF;
@@ -15,28 +22,47 @@ enum class TrackType : uint8_t { Drum = 0, Lead = 1 };
 
 struct Step {
   uint8_t on;
-  uint8_t note;  // every step carries its note; drum tracks keep them all on Track::note
+  uint8_t note;  // every step carries its note; drum tracks keep them all on TrackConfig::note
   uint8_t vel;   // 1..127
-  uint8_t gate;  // length in engine ticks (24 = one 16th)
+  uint8_t gate;  // length in 1/16-step ticks (24 = a whole step); scaled by the rate
 };
 
-struct Track {
+// Sound settings, shared by every pattern.
+struct TrackConfig {
   char name[8];
   TrackType type;
   uint8_t channel;  // 1..16
-  uint8_t length;   // 1..16 steps; tracks of different lengths run polymetric
   uint8_t note;     // drum sound, or the root for new lead steps
   uint8_t muted;
-  uint8_t program;  // 0..127, or kNoProgram; sent on Play and with "send pgm"
+  uint8_t program;  // 0..127, or kNoProgram; sent on Play and with "pgm"
+};
+
+// One track's part in one pattern.
+struct TrackSeq {
+  uint8_t length;  // 1..64 steps; tracks of different lengths run polymetric
+  uint8_t rate;    // step length: 0 = 1/32, 1 = 1/16, 2 = 1/8, 3 = 1/4
   Step steps[kSteps];
 };
 
-struct Pattern {
-  uint16_t bpm;   // 40..240
-  uint8_t swing;  // 50..75 (%), delays every second 16th
-  Track tracks[kTracks];
+struct PatternData {
+  TrackSeq tracks[kTracks];
 };
 
-void loadDefaultPattern(Pattern &p);
+struct Project {
+  uint16_t bpm;      // 40..240
+  uint8_t swing;     // 50..75 (%), delays every second step
+  uint8_t songMode;  // 1 = play the chain, 0 = loop the current pattern
+  uint8_t chainLen;  // 1..kChainMax
+  uint8_t chain[kChainMax];
+  TrackConfig cfg[kTracks];
+  PatternData patterns[kPatterns];
+};
+
+void loadDefaultProject(Project &p);
+void clearPattern(const Project &p, PatternData &d);  // empty, notes on each track's root
+bool patternEmpty(const PatternData &d);
+uint32_t patternTicks(const PatternData &d);  // duration: the longest track
+int rateTicks(uint8_t rate);                  // engine ticks per step for a rate index
+const char *rateName(uint8_t rate);           // "1/16"
 uint8_t defaultGate(TrackType t);
 void noteName(uint8_t note, char *out, int len);  // 60 -> "C4"

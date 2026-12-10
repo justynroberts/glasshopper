@@ -10,7 +10,7 @@ namespace seq {
 namespace {
 
 MidiOut *s_out = nullptr;
-Pattern *s_pat = nullptr;
+Project *s_proj = nullptr;
 
 TaskHandle_t s_task = nullptr;
 esp_timer_handle_t s_timer = nullptr;
@@ -23,7 +23,12 @@ volatile uint32_t s_tickUs = 5208;  // 120 BPM
 volatile int8_t s_pos[kTracks];
 volatile uint32_t s_stepCounter = 0;
 
-uint32_t s_tick = 0;  // engine ticks since start
+volatile int s_cur = 0;        // pattern playing
+volatile int s_next = -1;      // pattern queued for the end of this one (pattern mode)
+volatile int s_chainPos = 0;   // chain entry playing (song mode)
+volatile int s_startPattern = 0, s_startChain = 0;
+
+uint32_t s_tick = 0;  // engine ticks since the current pattern started
 
 struct Pending {
   bool used;
@@ -79,34 +84,49 @@ void trigger(uint8_t ch, uint8_t note, uint8_t vel, int64_t lenUs) {
   *slot = {true, ch, note, now + lenUs};
 }
 
-void playStep(uint32_t sixteenth) {
-  for (int t = 0; t < kTracks; ++t) {
-    const Track &tr = s_pat->tracks[t];
-    const uint8_t len = (tr.length >= 1 && tr.length <= kSteps) ? tr.length : kSteps;
-    const int pos = sixteenth % len;
-    s_pos[t] = pos;
-    const Step &st = tr.steps[pos];
-    if (!st.on || tr.muted) {
-      continue;
-    }
-    trigger(tr.channel, st.note, st.vel, int64_t(st.gate) * s_tickUs);
-  }
+void playStep(int t, uint32_t n) {
+  const TrackConfig &cfg = s_proj->cfg[t];
+  const TrackSeq &tr = s_proj->patterns[s_cur].tracks[t];
+  const uint8_t len = (tr.length >= 1 && tr.length <= kSteps) ? tr.length : kPageSteps;
+  const int pos = n % len;
+  s_pos[t] = pos;
   s_stepCounter++;
+  const Step &st = tr.steps[pos];
+  if (!st.on || cfg.muted) return;
+  // Gate scales with the step length (gate is stored in 1/16-step ticks).
+  const int64_t gateTicks = int64_t(st.gate) * rateTicks(tr.rate) / kTicksPer16th;
+  trigger(cfg.channel, st.note, st.vel, gateTicks * s_tickUs);
+}
+
+// At the end of a pattern: song mode moves along the chain; pattern mode
+// switches to a queued pattern or loops.
+void patternEnd() {
+  if (s_proj->songMode && s_proj->chainLen > 0) {
+    s_chainPos = (s_chainPos + 1) % s_proj->chainLen;
+    s_cur = s_proj->chain[s_chainPos] % kPatterns;
+  } else if (s_next >= 0) {
+    s_cur = s_next;
+    s_next = -1;
+  }
+  s_tick = 0;
 }
 
 void onTick() {
-  // MIDI clock runs at 24 PPQN: every 4th engine tick.
-  if (s_tick % (kPpqn / 24) == 0) {
+  if (s_tick >= patternTicks(s_proj->patterns[s_cur])) patternEnd();
+  // MIDI clock runs at 24 PPQN: every 4th engine tick (the clock never resets).
+  static uint32_t clockTick = 0;
+  if (clockTick++ % (kPpqn / 24) == 0) {
     s_out->realtime(0xF8);
   }
-  // Swing pushes every odd 16th later by up to half a 16th (75%).
-  const uint32_t sixteenth = s_tick / kTicksPer16th;
-  const uint32_t phase = s_tick % kTicksPer16th;
-  const uint8_t swing = s_pat->swing < 50 ? 50 : (s_pat->swing > 75 ? 75 : s_pat->swing);
-  const uint32_t swingTicks = (uint32_t(swing) - 50) * (2 * kTicksPer16th) / 100;
-  const uint32_t due = (sixteenth & 1) ? swingTicks : 0;
-  if (phase == due) {
-    playStep(sixteenth);
+  const uint8_t swing = s_proj->swing < 50 ? 50 : (s_proj->swing > 75 ? 75 : s_proj->swing);
+  // Each track steps at its own rate. Swing pushes every odd step later by
+  // up to half a step (75%).
+  for (int t = 0; t < kTracks; ++t) {
+    const uint32_t stepTicks = rateTicks(s_proj->patterns[s_cur].tracks[t].rate);
+    const uint32_t n = s_tick / stepTicks;
+    const uint32_t phase = s_tick % stepTicks;
+    const uint32_t swingTicks = (uint32_t(swing) - 50) * (2 * stepTicks) / 100;
+    if (phase == ((n & 1) ? swingTicks : 0)) playStep(t, n);
   }
   s_tick++;
 }
@@ -122,10 +142,17 @@ void task(void *) {
       s_startReq = false;
       releaseAll();
       s_tick = 0;
+      s_next = -1;
+      if (s_proj->songMode && s_proj->chainLen > 0) {
+        s_chainPos = s_startChain % s_proj->chainLen;
+        s_cur = s_proj->chain[s_chainPos] % kPatterns;
+      } else {
+        s_cur = s_startPattern;
+      }
       // Programs first, so each track starts on its sound.
       for (int t = 0; t < kTracks; ++t) {
-        const Track &tr = s_pat->tracks[t];
-        if (tr.program != kNoProgram) s_out->programChange(tr.channel, tr.program);
+        const TrackConfig &c = s_proj->cfg[t];
+        if (c.program != kNoProgram) s_out->programChange(c.channel, c.program);
       }
       s_out->realtime(0xFA);
       s_playing = true;
@@ -160,13 +187,13 @@ void task(void *) {
 
 }  // namespace
 
-void begin(MidiOut *out, Pattern *pattern) {
+void begin(MidiOut *out, Project *project) {
   s_out = out;
-  s_pat = pattern;
+  s_proj = project;
   for (int t = 0; t < kTracks; ++t) {
     s_pos[t] = -1;
   }
-  s_tickUs = periodUs(pattern->bpm);
+  s_tickUs = periodUs(project->bpm);
   s_previewQ = xQueueCreate(16, sizeof(Msg));
   xTaskCreatePinnedToCore(task, "seq", 4096, nullptr, 10, &s_task, 0);
 
@@ -179,7 +206,11 @@ void begin(MidiOut *out, Pattern *pattern) {
   esp_timer_start_periodic(s_timer, s_tickUs);
 }
 
-void play() { s_startReq = true; }
+void play(int pattern, int chainPos) {
+  s_startPattern = constrain(pattern, 0, kPatterns - 1);
+  s_startChain = chainPos;
+  s_startReq = true;
+}
 void stop() { s_stopReq = true; }
 bool playing() { return s_playing || s_startReq; }
 
@@ -190,6 +221,10 @@ void setBpm(uint16_t bpm) {
 }
 
 int8_t position(int track) { return s_pos[track]; }
+int currentPattern() { return s_cur; }
+int queuedPattern() { return s_next; }
+int chainPosition() { return s_chainPos; }
+void queuePattern(int pattern) { s_next = (pattern == s_cur) ? -1 : constrain(pattern, 0, kPatterns - 1); }
 uint32_t stepCounter() { return s_stepCounter; }
 
 void preview(uint8_t channel, uint8_t note, uint8_t vel) {

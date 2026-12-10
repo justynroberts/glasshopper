@@ -6,65 +6,104 @@
 
 uint8_t defaultGate(TrackType t) { return t == TrackType::Drum ? 6 : 18; }
 
-static void initTrack(Track &t, const char *name, TrackType type, uint8_t ch, uint8_t note) {
+static void initTrack(TrackConfig &t, const char *name, TrackType type, uint8_t ch, uint8_t note) {
   memset(&t, 0, sizeof(t));
   strncpy(t.name, name, sizeof(t.name) - 1);
   t.type = type;
   t.channel = ch;
-  t.length = kSteps;
   t.note = note;
   t.program = kNoProgram;
-  for (Step &s : t.steps) {
-    s.note = note;
-    s.vel = 100;
-    s.gate = defaultGate(type);
+}
+
+void clearPattern(const Project &p, PatternData &d) {
+  for (int t = 0; t < kTracks; ++t) {
+    TrackSeq &ts = d.tracks[t];
+    ts.length = kPageSteps;  // one bar of 1/16
+    ts.rate = 1;
+    for (Step &s : ts.steps) {
+      s.on = 0;
+      s.note = p.cfg[t].note;
+      s.vel = 100;
+      s.gate = defaultGate(p.cfg[t].type);
+    }
   }
 }
 
-static void set(Track &t, int step, uint8_t vel, uint8_t note = 0) {
+bool patternEmpty(const PatternData &d) {
+  for (const TrackSeq &ts : d.tracks) {
+    for (const Step &s : ts.steps) {
+      if (s.on) return false;
+    }
+  }
+  return true;
+}
+
+uint32_t patternTicks(const PatternData &d) {
+  uint32_t longest = 0;
+  for (const TrackSeq &ts : d.tracks) {
+    const uint32_t t = uint32_t(ts.length ? ts.length : kPageSteps) * rateTicks(ts.rate);
+    if (t > longest) longest = t;
+  }
+  return longest ? longest : uint32_t(kPageSteps * kTicksPer16th);
+}
+
+static void set(TrackSeq &t, int step, uint8_t vel, uint8_t note = 0) {
   Step &s = t.steps[step];
   s.on = 1;
   s.vel = vel;
-  if (note) {
-    s.note = note;
-  }
+  if (note) s.note = note;
 }
 
 // Drums on channel 10 with General MIDI note numbers; melodic tracks on 1-8.
-void loadDefaultPattern(Pattern &p) {
+void loadDefaultProject(Project &p) {
   memset(&p, 0, sizeof(p));
   p.bpm = 120;
   p.swing = 50;
+  p.songMode = 0;
+  p.chainLen = 1;
+  p.chain[0] = 0;
 
-  Track *t = p.tracks;
-  initTrack(t[0], "Kick", TrackType::Drum, 10, 36);
-  initTrack(t[1], "Snare", TrackType::Drum, 10, 38);
-  initTrack(t[2], "CHat", TrackType::Drum, 10, 42);
-  initTrack(t[3], "OHat", TrackType::Drum, 10, 46);
-  initTrack(t[4], "Clap", TrackType::Drum, 10, 39);
-  initTrack(t[5], "Tom", TrackType::Drum, 10, 45);
-  initTrack(t[6], "Rim", TrackType::Drum, 10, 37);
-  initTrack(t[7], "Cowbell", TrackType::Drum, 10, 56);
-  initTrack(t[8], "Bass", TrackType::Lead, 2, 36);
-  initTrack(t[9], "Lead", TrackType::Lead, 1, 60);
-  initTrack(t[10], "Pad", TrackType::Lead, 3, 48);
-  initTrack(t[11], "Arp", TrackType::Lead, 4, 72);
-  initTrack(t[12], "Keys", TrackType::Lead, 5, 60);
-  initTrack(t[13], "Pluck", TrackType::Lead, 6, 67);
-  initTrack(t[14], "FX", TrackType::Lead, 7, 60);
-  initTrack(t[15], "Aux", TrackType::Lead, 8, 60);
+  TrackConfig *c = p.cfg;
+  initTrack(c[0], "Kick", TrackType::Drum, 10, 36);
+  initTrack(c[1], "Snare", TrackType::Drum, 10, 38);
+  initTrack(c[2], "CHat", TrackType::Drum, 10, 42);
+  initTrack(c[3], "OHat", TrackType::Drum, 10, 46);
+  initTrack(c[4], "Clap", TrackType::Drum, 10, 39);
+  initTrack(c[5], "Tom", TrackType::Drum, 10, 45);
+  initTrack(c[6], "Rim", TrackType::Drum, 10, 37);
+  initTrack(c[7], "Cowbell", TrackType::Drum, 10, 56);
+  initTrack(c[8], "Bass", TrackType::Lead, 2, 36);
+  initTrack(c[9], "Lead", TrackType::Lead, 1, 60);
+  initTrack(c[10], "Pad", TrackType::Lead, 3, 48);
+  initTrack(c[11], "Arp", TrackType::Lead, 4, 72);
+  initTrack(c[12], "Keys", TrackType::Lead, 5, 60);
+  initTrack(c[13], "Pluck", TrackType::Lead, 6, 67);
+  initTrack(c[14], "FX", TrackType::Lead, 7, 60);
+  initTrack(c[15], "Aux", TrackType::Lead, 8, 60);
 
+  for (PatternData &d : p.patterns) clearPattern(p, d);
+
+  TrackSeq *t = p.patterns[0].tracks;
   for (int s : {0, 4, 8, 12}) set(t[0], s, 110);
   for (int s : {4, 12}) set(t[1], s, 100);
-  for (int s = 0; s < kSteps; s += 2) set(t[2], s, (s % 4 == 0) ? 90 : 65);
+  for (int s = 0; s < kPageSteps; s += 2) set(t[2], s, (s % 4 == 0) ? 90 : 65);
   for (int s : {6, 14}) set(t[3], s, 80);
-
   set(t[8], 0, 110, 36);
   set(t[8], 3, 90, 36);
   set(t[8], 6, 100, 39);
   set(t[8], 8, 110, 36);
   set(t[8], 11, 90, 43);
   set(t[8], 14, 100, 46);
+}
+
+int rateTicks(uint8_t rate) {
+  static const int kTicks[4] = {kTicksPer16th / 2, kTicksPer16th, kTicksPer16th * 2, kTicksPer16th * 4};
+  return kTicks[rate & 3];
+}
+
+const char *rateName(uint8_t rate) {
+  static const char *kNames[4] = {"1/32", "1/16", "1/8", "1/4"};
+  return kNames[rate & 3];
 }
 
 void noteName(uint8_t note, char *out, int len) {

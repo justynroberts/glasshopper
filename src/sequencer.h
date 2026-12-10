@@ -9,16 +9,22 @@
 // note-offs, MIDI clock (24 PPQN), start/stop, program changes and UI previews.
 namespace seq {
 
-void begin(MidiOut *out, Pattern *pattern);
+void begin(MidiOut *out, Project *project);
 
-void play();
+// Start from a pattern (pattern mode) or a chain entry (song mode).
+void play(int pattern, int chainPos);
 void stop();
 bool playing();
 
 void setBpm(uint16_t bpm);  // also stored in the pattern by the caller
 
-// Current step of a track, or -1 when stopped.
+// Current step of a track in the playing pattern, or -1 when stopped.
 int8_t position(int track);
+int currentPattern();
+int queuedPattern();  // -1 if none
+int chainPosition();
+// Pattern mode: switch to this pattern when the current one ends.
+void queuePattern(int pattern);
 // Increments every time any track advances; the UI redraws when it changes.
 uint32_t stepCounter();
 

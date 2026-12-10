@@ -21,7 +21,7 @@ static NullMidiOut s_out;
 static UsbMidiOut s_out;
 #endif
 
-static Pattern s_pattern;
+static Project s_project;  // ~66 KB, internal RAM so the sequencer reads it fast
 
 void setup() {
 #ifdef MIDI_NULL
@@ -29,14 +29,14 @@ void setup() {
 #endif
   s_out.begin();  // start USB first so the host enumerates while the display boots
 
-  if (!storage::load(s_pattern)) {
-    loadDefaultPattern(s_pattern);
+  if (!storage::load(s_project)) {
+    loadDefaultProject(s_project);
   }
 
   display::begin();
   touch::begin();
-  seq::begin(&s_out, &s_pattern);
-  ui::begin(&s_pattern, &s_out);
+  seq::begin(&s_out, &s_project);
+  ui::begin(&s_project, &s_out);
 }
 
 void loop() {
@@ -49,6 +49,6 @@ void loop() {
   if (s_out.takeScreenshotRequest()) {
     s_out.sendScreenshot(display::gfx()->getFramebuffer(), board::SCREEN_W, board::SCREEN_H);
   }
-  storage::service(s_pattern);
+  storage::service(s_project, seq::playing());
   delay(1);  // let lower-priority tasks on this core run
 }

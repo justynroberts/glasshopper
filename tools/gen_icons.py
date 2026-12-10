@@ -43,6 +43,14 @@ ICONS = [
     ("send", "plain-linear", 22),
     ("program", "list-linear", 18),
     ("tracks", "widget-linear", 22),
+    ("song", "playlist-minimalistic-linear", 22),
+    ("loop", "repeat-one-linear", 22),
+    ("chain", "playlist-linear", 22),
+    ("add", "add-square-linear", 22),
+    ("remove", "minus-square-linear", 22),
+    ("dup", "documents-linear", 22),
+    ("copy", "copy-linear", 22),
+    ("paste", "clipboard-check-linear", 22),
 ]
 
 

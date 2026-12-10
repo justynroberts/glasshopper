@@ -10,9 +10,9 @@
 namespace sdcard {
 namespace {
 
-// File layout: "CYDS", format version, Pattern size (LE16), then the Pattern.
+// File layout: "CYDS", format version, Project size (LE32), then the Project.
 constexpr uint8_t kMagic[4] = {'C', 'Y', 'D', 'S'};
-constexpr uint8_t kVersion = 2;
+constexpr uint8_t kVersion = 4;
 
 SPIClass s_spi(HSPI);
 bool s_mounted = false;
@@ -46,22 +46,22 @@ bool refresh() {
 bool mounted() { return s_mounted; }
 bool slotUsed(int slot) { return s_used & (1u << slot); }
 
-bool save(int slot, const Pattern &p) {
+bool save(int slot, const Project &p) {
   if (!s_mounted) return false;
   char name[24];
   path(slot, name, sizeof(name));
   File f = SD.open(name, FILE_WRITE);
   if (!f) return false;
-  const uint16_t size = sizeof(Pattern);
+  const uint32_t size = sizeof(Project);
   bool ok = f.write(kMagic, 4) == 4 && f.write(kVersion) == 1 &&
-            f.write(reinterpret_cast<const uint8_t *>(&size), 2) == 2 &&
+            f.write(reinterpret_cast<const uint8_t *>(&size), 4) == 4 &&
             f.write(reinterpret_cast<const uint8_t *>(&p), size) == size;
   f.close();
   if (ok) s_used |= (1u << slot);
   return ok;
 }
 
-bool load(int slot, Pattern &p) {
+bool load(int slot, Project &p) {
   if (!s_mounted) return false;
   char name[24];
   path(slot, name, sizeof(name));
@@ -69,13 +69,18 @@ bool load(int slot, Pattern &p) {
   if (!f) return false;
   uint8_t magic[4];
   uint8_t version = 0;
-  uint16_t size = 0;
-  Pattern tmp;
+  uint32_t size = 0;
+  Project *tmp = static_cast<Project *>(ps_malloc(sizeof(Project)));  // PSRAM scratch copy
+  if (!tmp) {
+    f.close();
+    return false;
+  }
   bool ok = f.read(magic, 4) == 4 && memcmp(magic, kMagic, 4) == 0 && f.read(&version, 1) == 1 &&
-            version == kVersion && f.read(reinterpret_cast<uint8_t *>(&size), 2) == 2 &&
-            size == sizeof(Pattern) && f.read(reinterpret_cast<uint8_t *>(&tmp), size) == size;
+            version == kVersion && f.read(reinterpret_cast<uint8_t *>(&size), 4) == 4 &&
+            size == sizeof(Project) && f.read(reinterpret_cast<uint8_t *>(tmp), size) == size;
   f.close();
-  if (ok) memcpy(&p, &tmp, sizeof(Pattern));
+  if (ok) memcpy(&p, tmp, sizeof(Project));
+  free(tmp);
   return ok;
 }
 

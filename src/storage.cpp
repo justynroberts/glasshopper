@@ -1,30 +1,39 @@
 #include "storage.h"
 
 #include <Arduino.h>
-#include <Preferences.h>
+#include <LittleFS.h>
 
 namespace storage {
 namespace {
 
-// Bump when the Pattern layout changes; older blobs are then ignored.
-constexpr uint32_t kFormat = 0x43594402;  // "CYD" v2: 16 tracks, programs
+// Bump when the Project layout changes; older files are then ignored.
+constexpr uint32_t kFormat = 0x43594404;  // "CYD" v4: 16 patterns and a chain
 constexpr uint32_t kSaveDelayMs = 2000;
+const char *kPath = "/project.cyd";
 
 uint32_t s_changedAt = 0;
 bool s_pending = false;
+bool s_fs = false;
+
+bool mount() {
+  if (!s_fs) s_fs = LittleFS.begin(true);  // formats the partition on first use
+  return s_fs;
+}
 
 }  // namespace
 
-bool load(Pattern &p) {
-  Preferences prefs;
-  if (!prefs.begin("cydsynth", true)) {
-    return false;
-  }
-  bool ok = false;
-  if (prefs.getUInt("fmt", 0) == kFormat && prefs.getBytesLength("pat") == sizeof(Pattern)) {
-    ok = prefs.getBytes("pat", &p, sizeof(Pattern)) == sizeof(Pattern);
-  }
-  prefs.end();
+bool load(Project &p) {
+  if (!mount()) return false;
+  File f = LittleFS.open(kPath, "r");
+  if (!f) return false;
+  uint32_t fmt = 0, size = 0;
+  Project *tmp = static_cast<Project *>(ps_malloc(sizeof(Project)));  // PSRAM scratch copy
+  const bool ok = tmp && f.read(reinterpret_cast<uint8_t *>(&fmt), 4) == 4 && fmt == kFormat &&
+                  f.read(reinterpret_cast<uint8_t *>(&size), 4) == 4 && size == sizeof(Project) &&
+                  f.read(reinterpret_cast<uint8_t *>(tmp), size) == size;
+  f.close();
+  if (ok) memcpy(&p, tmp, sizeof(Project));
+  free(tmp);
   return ok;
 }
 
@@ -33,17 +42,17 @@ void markChanged() {
   s_changedAt = millis();
 }
 
-void service(const Pattern &p) {
-  if (!s_pending || millis() - s_changedAt < kSaveDelayMs) {
-    return;
-  }
+void service(const Project &p, bool playing) {
+  if (!s_pending || playing || millis() - s_changedAt < kSaveDelayMs) return;
   s_pending = false;
-  Preferences prefs;
-  if (prefs.begin("cydsynth", false)) {
-    prefs.putUInt("fmt", kFormat);
-    prefs.putBytes("pat", &p, sizeof(Pattern));
-    prefs.end();
-  }
+  if (!mount()) return;
+  File f = LittleFS.open(kPath, "w");
+  if (!f) return;
+  const uint32_t fmt = kFormat, size = sizeof(Project);
+  f.write(reinterpret_cast<const uint8_t *>(&fmt), 4);
+  f.write(reinterpret_cast<const uint8_t *>(&size), 4);
+  f.write(reinterpret_cast<const uint8_t *>(&p), size);
+  f.close();
 }
 
 }  // namespace storage
