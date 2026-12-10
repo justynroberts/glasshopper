@@ -17,7 +17,7 @@ using gfx::RGB;
 namespace ui {
 namespace {
 
-const char *kVersion = "0.4.0";
+const char *kVersion = "0.5.0";
 
 // ---- Colour ------------------------------------------------------------------
 // Every track has its own hue (OP-Z style). The selected track tints the
@@ -26,6 +26,8 @@ RGB s_trackColors[kTracks];
 // Knob colours on the track page: blue, green, white, orange (OP-1).
 const RGB kKnobColors[4] = {{0x3D, 0x8B, 0xFF}, {0x2E, 0xD4, 0x7A}, {0xF2, 0xF2, 0xF4}, {0xFF, 0x6A, 0x1A}};
 const RGB kRed{0xFF, 0x3B, 0x30};
+// Highlight: active tab, selection and playhead.
+const RGB kHi{0x30, 0xD1, 0x58};
 const RGB kGreen{0x2E, 0xD4, 0x7A};
 
 RGB hsv(float h, float s, float v) {
@@ -45,6 +47,7 @@ const uint8_t *kFontSmall = u8g2_font_spleen6x12_mr;
 const uint8_t *kFontMid = u8g2_font_spleen8x16_mr;
 const uint8_t *kFontLarge = u8g2_font_spleen12x24_mr;
 const uint8_t *kFontBig = u8g2_font_spleen16x32_mn;
+const uint8_t *kFontPad = u8g2_font_logisoso30_tn;  // bold numerals on the step pads
 
 // ---- Layout (480 x 320): a 48px top bar, then one full-screen view ------------
 struct Rect {
@@ -215,7 +218,7 @@ void drawTopBar() {
   // Current track: tap for the 16-track grid.
   const Track &t = cur();
   const bool chipActive = s_view == V_TRACKS;
-  if (chipActive) gfx::fill(kChip.x, kChip.y, kChip.w, kChip.h, 14, trackColor(), 235);
+  if (chipActive) gfx::fill(kChip.x, kChip.y, kChip.w, kChip.h, 14, kHi, 235);
   else gfx::glass(kChip.x, kChip.y, kChip.w, kChip.h, 14);
   const RGB fg = chipActive ? gfx::kInk : gfx::kWhite;
   gfx::circle(kChip.x + 16, kChip.cy(), 7, chipActive ? gfx::kInk : trackColor());
@@ -226,7 +229,7 @@ void drawTopBar() {
   for (int i = 0; i < 5; ++i) {
     const Rect r = tabRect(i);
     const bool active = s_view == i;
-    if (active) gfx::fill(r.x, r.y, r.w, r.h, 14, trackColor(), 235);
+    if (active) gfx::fill(r.x, r.y, r.w, r.h, 14, kHi, 235);
     else gfx::glass(r.x, r.y, r.w, r.h, 14);
     gfx::iconCentered(*kTabIcons[i], r.cx(), r.cy(), active ? gfx::kInk : gfx::kWhite);
   }
@@ -248,21 +251,25 @@ void drawPads() {
       continue;
     }
     const Step &s = t.steps[i];
+    const bool head = i == pos;
     if (s.on) gfx::fill(r.x, r.y, r.w, r.h, 14, c, uint8_t(140 + s.vel * 105 / 127));
     else gfx::glass(r.x, r.y, r.w, r.h, 14);
-    const RGB fg = s.on ? gfx::kInk : (i % 4 == 0 ? gfx::kWhite : gfx::kGrey);
+    if (head) {
+      // Playhead: green frame, two pixels thick.
+      gfx::fill(r.x - 3, r.y - 3, r.w + 6, 3, 1, kHi);
+      gfx::fill(r.x - 3, r.y + r.h, r.w + 6, 3, 1, kHi);
+      gfx::fill(r.x - 3, r.y, 3, r.h, 1, kHi);
+      gfx::fill(r.x + r.w, r.y, 3, r.h, 1, kHi);
+    }
+    // Big, bold, white step number, centred; a shadow keeps it legible on lit pads.
     snprintf(buf, sizeof(buf), "%d", i + 1);
-    gfx::text(r.x + 10, r.y + 20, buf, fg, kFontMid);
+    gfx::textBoxCentered(r.cx(), r.cy(), buf, head && !s.on ? kHi : gfx::kWhite, kFontPad, s.on);
     if (s.on) {
       if (t.type == TrackType::Lead) {
         noteName(s.note, buf, sizeof(buf));
-        gfx::text(r.x + r.w - 10 - int(strlen(buf)) * 8, r.y + 20, buf, gfx::kInk, kFontMid);
+        gfx::text(r.x + 8, r.y + 14, buf, gfx::kInk, kFontSmall);
       }
-      gfx::fill(r.x + 10, r.y + r.h - 14, (r.w - 20) * s.vel / 127, 4, 2, gfx::kInk, 150);  // velocity
-    }
-    if (i == pos) {
-      gfx::fill(r.x, r.y, r.w, r.h, 14, gfx::kWhite, 60);
-      gfx::ring(r.x + r.w - 14, r.y + r.h - 13, 5, 2, s.on ? gfx::kInk : gfx::kWhite);
+      gfx::fill(r.x + 10, r.y + r.h - 9, (r.w - 20) * s.vel / 127, 3, 1, gfx::kInk, 150);  // velocity
     }
   }
 }
@@ -306,7 +313,7 @@ void drawNotes() {
       gfx::fill(x, kGridY, kColW, gh, 0, gfx::kInk, 150);
       continue;
     }
-    if (i == pos) gfx::fill(x, kGridY, kColW, gh, 0, gfx::kWhite, 36);
+    if (i == pos) gfx::fill(x, kGridY, kColW, gh, 0, kHi, 60);
     const Step &s = t.steps[i];
     if (!s.on) continue;
     const int row = s_noteTop - s.note;
@@ -340,14 +347,14 @@ void drawVelocity() {
     gfx::textCentered(r.cx(), r.y + 15, buf, s.on ? gfx::kWhite : gfx::kGrey, kFontTiny, 5);
     snprintf(buf, sizeof(buf), "%d", i + 1);
     gfx::textCentered(r.cx(), r.y + r.h - 6, buf, i % 4 == 0 ? gfx::kWhite : gfx::kGrey, kFontTiny, 5);
-    if (i == pos) gfx::fill(r.x, r.y, r.w, r.h, 9, gfx::kWhite, 50);
+    if (i == pos) gfx::fill(r.x, r.y + r.h - 3, r.w, 3, 1, kHi);
   }
 }
 
 void drawKnob(int i, Field f, int value, int lo, int hi, const char *valueText) {
   const int cx = knobCx(i);
   const bool active = s_press.active && s_press.field == f;
-  gfx::circle(cx, kKnobCy, kKnobR - 7, gfx::kWhite, active ? 50 : 24);
+  gfx::circle(cx, kKnobCy, kKnobR - 7, active ? kHi : gfx::kWhite, active ? 90 : 24);
   gfx::arc(cx, kKnobCy, kKnobR, 5, -135, 135, gfx::kWhite, 40);
   const float frac = hi > lo ? float(value - lo) / (hi - lo) : 0.f;
   if (value >= lo) gfx::arc(cx, kKnobCy, kKnobR, 5, -135, -135 + 270.f * frac, kKnobColors[i], 255);
@@ -407,7 +414,7 @@ void drawTracks() {
     const Track &t = P->tracks[i];
     const RGB c = s_trackColors[i];
     const bool sel = i == s_sel;
-    if (sel) gfx::fill(r.x, r.y, r.w, r.h, 14, c, 235);
+    if (sel) gfx::fill(r.x, r.y, r.w, r.h, 14, kHi, 235);
     else gfx::glass(r.x, r.y, r.w, r.h, 14);
     const RGB fg = sel ? gfx::kInk : (t.muted ? gfx::kGrey : gfx::kWhite);
     const int8_t pos = seq::position(i);
@@ -431,7 +438,7 @@ void drawFiles() {
     const Rect r = slotRect(i);
     const bool used = sd && sdcard::slotUsed(i);
     const bool sel = i == s_slot;
-    if (sel) gfx::fill(r.x, r.y, r.w, r.h, 14, trackColor(), 235);
+    if (sel) gfx::fill(r.x, r.y, r.w, r.h, 14, kHi, 235);
     else gfx::glass(r.x, r.y, r.w, r.h, 14, used ? 34 : 14);
     const RGB fg = sel ? gfx::kInk : (used ? gfx::kWhite : gfx::kGrey);
     snprintf(buf, sizeof(buf), "%02d", i + 1);

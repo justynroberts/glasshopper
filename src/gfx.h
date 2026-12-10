@@ -36,6 +36,9 @@ void iconCentered(const Icon &ic, int cx, int cy, RGB c, uint8_t alpha = 255);
 // U8g2 monospaced fonts; cw = glyph width for centring.
 void text(int x, int baseline, const char *s, RGB c, const uint8_t *font);
 void textCentered(int cx, int baseline, const char *s, RGB c, const uint8_t *font, int cw);
+// Proportional font, centred on (cx, cy) by measured bounds, with an optional
+// soft drop shadow for legibility on bright fills.
+void textBoxCentered(int cx, int cy, const char *s, RGB c, const uint8_t *font, bool shadow);
 
 RGB mix(RGB a, RGB b, uint8_t t);  // t=0 -> a, 255 -> b
 

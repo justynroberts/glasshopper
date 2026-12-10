@@ -14,7 +14,8 @@ constexpr int W = board::SCREEN_W;  // 480
 constexpr int H = board::SCREEN_H;  // 320
 
 uint16_t *s_fb = nullptr;  // canvas framebuffer
-uint16_t *s_bg = nullptr;  // pre-rendered background, same layout
+uint16_t *s_bg = nullptr;    // pre-rendered background, same layout
+uint16_t *s_blur = nullptr;  // blurred copy: what glass panels show through
 
 // The canvas runs at rotation 1 and stores each screen column contiguously:
 // screen (x, y) lives at x * H + (H - 1 - y).
@@ -74,7 +75,8 @@ void spans(int x, int y, int w, int h, int r, F fn) {
 bool begin() {
   s_fb = display::gfx()->getFramebuffer();
   s_bg = static_cast<uint16_t *>(heap_caps_malloc(W * H * 2, MALLOC_CAP_SPIRAM));
-  return s_fb && s_bg;
+  s_blur = static_cast<uint16_t *>(heap_caps_malloc(W * H * 2, MALLOC_CAP_SPIRAM));
+  return s_fb && s_bg && s_blur;
 }
 
 RGB mix(RGB a, RGB b, uint8_t t) {
@@ -82,8 +84,21 @@ RGB mix(RGB a, RGB b, uint8_t t) {
           uint8_t(a.b + ((int(b.b) - a.b) * t) / 255)};
 }
 
-// Two soft colour fields on near-black: the tint top-left, a rotated-hue
-// companion bottom-right. Ordered dithering hides RGB565 banding.
+// Box blur along one axis of a planar channel buffer (running sum, clamped edges).
+static void blurLine(const uint8_t *src, uint8_t *dst, int n, int stride, int r) {
+  int sum = 0;
+  for (int i = -r; i <= r; ++i) sum += src[constrain(i, 0, n - 1) * stride];
+  const int win = 2 * r + 1;
+  for (int i = 0; i < n; ++i) {
+    dst[i * stride] = uint8_t(sum / win);
+    sum += src[constrain(i + r + 1, 0, n - 1) * stride] - src[constrain(i - r, 0, n - 1) * stride];
+  }
+}
+
+// Gentle backdrop: two soft colour fields on near-black, faint concentric
+// rings spreading from the top-left (like a speaker cone), and a fine dot
+// grid. The rings and dots exist so the frosted glass visibly blurs
+// something. Ordered dithering hides RGB565 banding.
 void renderBackground(RGB tint) {
   static const uint8_t kBayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
   const float base[3] = {9, 9, 12};
@@ -91,33 +106,65 @@ void renderBackground(RGB tint) {
   const float c2[3] = {float(tint.g) * 0.6f + 30, float(tint.b) * 0.6f + 20, float(tint.r) * 0.6f + 60};
   const float x1 = 60, y1 = 10, r1 = 330, k1 = 0.34f;
   const float x2 = 470, y2 = 330, r2 = 300, k2 = 0.16f;
+  const float rx = -60, ry = -80, ringGap = 38.f;
+
+  // Planar 8-bit channels for the blur pass (3 x 150 KB in PSRAM).
+  uint8_t *ch[3];
+  for (auto &c : ch) c = static_cast<uint8_t *>(heap_caps_malloc(W * H, MALLOC_CAP_SPIRAM));
+
   for (int x = 0; x < W; ++x) {
     for (int y = 0; y < H; ++y) {
       const float d1 = ((x - x1) * (x - x1) + (y - y1) * (y - y1)) / (r1 * r1);
       const float d2 = ((x - x2) * (x - x2) + (y - y2) * (y - y2)) / (r2 * r2);
-      float f1 = d1 < 1 ? (1 - d1) * (1 - d1) * k1 : 0;
-      float f2 = d2 < 1 ? (1 - d2) * (1 - d2) * k2 : 0;
+      const float f1 = d1 < 1 ? (1 - d1) * (1 - d1) * k1 : 0;
+      const float f2 = d2 < 1 ? (1 - d2) * (1 - d2) * k2 : 0;
+      // Rings: thin soft lines, fading out with distance.
+      const float dr = sqrtf((x - rx) * (x - rx) + (y - ry) * (y - ry));
+      float ring = 0.5f + 0.5f * cosf(dr * (6.2831853f / ringGap));
+      ring = ring * ring;
+      ring = ring * ring;
+      ring = ring * ring * 26.f * fmaxf(0.f, 1.f - dr / 720.f);
+      // Dots every 20 px.
+      const bool dot = (x % 20 == 10 || x % 20 == 11) && (y % 20 == 10 || y % 20 == 11);
       const float dither = (kBayer[y & 3][x & 3] - 7.5f) * 0.55f;
-      int v[3];
+      const int idx = x * H + (H - 1 - y);
       for (int i = 0; i < 3; ++i) {
-        float c = base[i] + c1[i] * f1 + c2[i] * f2 + dither;
-        v[i] = c < 0 ? 0 : (c > 255 ? 255 : int(c));
+        float c = base[i] + c1[i] * f1 + c2[i] * f2 + ring * (0.55f + 0.45f * c1[i] / 255.f) + (dot ? 16.f : 0.f) +
+                  dither;
+        ch[i][idx] = uint8_t(c < 0 ? 0 : (c > 255 ? 255 : c));
       }
-      s_bg[x * H + (H - 1 - y)] = to565({uint8_t(v[0]), uint8_t(v[1]), uint8_t(v[2])});
     }
   }
+  for (int i = 0; i < W * H; ++i) s_bg[i] = to565({ch[0][i], ch[1][i], ch[2][i]});
+
+  // Two box-blur passes per axis approximate a Gaussian of about 10 px.
+  uint8_t *tmp = static_cast<uint8_t *>(heap_caps_malloc(W * H, MALLOC_CAP_SPIRAM));
+  for (int i = 0; i < 3; ++i) {
+    for (int pass = 0; pass < 2; ++pass) {
+      for (int x = 0; x < W; ++x) blurLine(ch[i] + x * H, tmp + x * H, H, 1, 7);  // along y (contiguous)
+      for (int j = 0; j < H; ++j) blurLine(tmp + j, ch[i] + j, W, H, 7);          // along x
+    }
+  }
+  for (int i = 0; i < W * H; ++i) s_blur[i] = to565({ch[0][i], ch[1][i], ch[2][i]});
+  heap_caps_free(tmp);
+  for (auto &c : ch) heap_caps_free(c);
 }
 
 void beginFrame() { memcpy(s_fb, s_bg, W * H * 2); }
 
+// Frosted glass: the pixel underneath is replaced by the blurred backdrop,
+// lightened, with a bright top edge and a faint border.
 void glass(int x, int y, int w, int h, int radius, uint8_t fillA, uint8_t borderA, uint8_t highlightA) {
   const uint16_t white = to565(kWhite);
   spans(x, y, w, h, radius, [&](int ix, int iy, uint32_t cov, bool top, bool bottom, bool side) {
+    if (ix < 0 || iy < 0 || ix >= W || iy >= H) return;
     uint32_t a = fillA;
     if (top) a = highlightA;
     else if (iy == y + 1) a = fillA + (highlightA - fillA) / 3;
     else if (bottom || side) a = borderA;
-    plot(ix, iy, white, (a * cov) >> 8);
+    uint16_t *p = px(ix, iy);
+    const uint16_t frosted = blend(s_blur[ix * H + (H - 1 - iy)], white, a);
+    *p = blend(*p, frosted, cov);
   });
 }
 
@@ -185,6 +232,25 @@ void text(int x, int baseline, const char *s, RGB c, const uint8_t *font) {
 
 void textCentered(int cx, int baseline, const char *s, RGB c, const uint8_t *font, int cw) {
   text(cx - int(strlen(s)) * cw / 2, baseline, s, c, font);
+}
+
+void textBoxCentered(int cx, int cy, const char *s, RGB c, const uint8_t *font, bool shadow) {
+  Arduino_Canvas *g = display::gfx();
+  g->setFont(font);
+  int16_t x1, y1;
+  uint16_t w, h;
+  g->getTextBounds(s, 0, 0, &x1, &y1, &w, &h);
+  const int x = cx - int(w) / 2 - x1;
+  const int base = cy - int(h) / 2 - y1;
+  if (shadow) {
+    // Drop shadow: the glyphs drawn first in a dark shade, offset down-right.
+    g->setTextColor(to565(mix(kInk, c, 70)));
+    g->setCursor(x + 1, base + 2);
+    g->print(s);
+  }
+  g->setTextColor(to565(c));
+  g->setCursor(x, base);
+  g->print(s);
 }
 
 }  // namespace gfx
