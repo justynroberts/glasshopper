@@ -103,12 +103,26 @@ uint8_t s_theme = 0;
 void setTheme(uint8_t t) { s_theme = t; }
 uint8_t theme() { return s_theme; }
 
-// Flat: matte near-black with a dot grid, nothing to blur.
-static void renderFlat() {
-  const uint16_t bg = to565({0x12, 0x12, 0x13}), dot = to565({0x30, 0x30, 0x33});
+// Solid themes: panel colours and corner cap.
+struct Solid {
+  RGB bg, dot;
+  bool dots;
+  RGB edge;        // panel outline
+  uint8_t radius;  // corner cap
+};
+const Solid kSolid[3] = {
+    {},
+    {{0x12, 0x12, 0x13}, {0x30, 0x30, 0x33}, true, {0x5A, 0x5A, 0x5E}, 4},  // flat
+    {{0x2C, 0x2C, 0x2C}, {}, false, {0x16, 0x16, 0x16}, 2},                  // studio
+};
+
+// Flat and studio: a plain backdrop (flat adds a dot grid), nothing to blur.
+static void renderSolid() {
+  const Solid &st = kSolid[s_theme];
+  const uint16_t bg = to565(st.bg), dot = to565(st.dot);
   for (int x = 0; x < W; ++x) {
     for (int y = 0; y < H; ++y) {
-      const bool d = (x % 16 == 8) && (y % 16 == 8);
+      const bool d = st.dots && (x % 16 == 8) && (y % 16 == 8);
       s_bg[x * H + (H - 1 - y)] = d ? dot : bg;
     }
   }
@@ -116,8 +130,8 @@ static void renderFlat() {
 }
 
 void renderBackground(RGB tint) {
-  if (s_theme == 1) {
-    renderFlat();
+  if (s_theme != 0) {
+    renderSolid();
     return;
   }
   static const uint8_t kBayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
@@ -176,10 +190,11 @@ void beginFrame() { memcpy(s_fb, s_bg, W * H * 2); }
 // lightened, with a bright top edge and a faint border.
 void glass(int x, int y, int w, int h, int radius, uint8_t fillA, uint8_t borderA, uint8_t highlightA) {
   const uint16_t white = to565(kWhite);
-  if (s_theme == 1) {  // flat: solid panel, 1px border, small corners
-    const uint16_t panel = blend(to565({0x12, 0x12, 0x13}), white, fillA * 3 / 4);
-    const uint16_t edge = blend(to565({0x12, 0x12, 0x13}), white, borderA);
-    spans(x, y, w, h, radius < 4 ? radius : 4, [&](int ix, int iy, uint32_t cov, bool top, bool bottom, bool side) {
+  if (s_theme != 0) {  // solid panel, 1px outline, small corners
+    const Solid &st = kSolid[s_theme];
+    const uint16_t panel = blend(to565(st.bg), white, s_theme == 2 ? fillA * 2 / 3 + 10 : fillA * 3 / 4);
+    const uint16_t edge = s_theme == 2 ? to565(st.edge) : blend(to565(st.bg), white, borderA);
+    spans(x, y, w, h, radius < st.radius ? radius : st.radius, [&](int ix, int iy, uint32_t cov, bool top, bool bottom, bool side) {
       if (ix < 0 || iy < 0 || ix >= W || iy >= H) return;
       uint16_t *p = px(ix, iy);
       *p = blend(*p, (top || bottom || side) ? edge : panel, cov);
@@ -200,7 +215,7 @@ void glass(int x, int y, int w, int h, int radius, uint8_t fillA, uint8_t border
 
 void fill(int x, int y, int w, int h, int radius, RGB c, uint8_t alpha) {
   const uint16_t col = to565(c);
-  if (s_theme == 1 && radius > 4) radius = 4;
+  if (s_theme != 0 && radius > kSolid[s_theme].radius) radius = kSolid[s_theme].radius;
   spans(x, y, w, h, radius, [&](int ix, int iy, uint32_t cov, bool, bool, bool) {
     plot(ix, iy, col, (uint32_t(alpha) * cov) >> 8);
   });

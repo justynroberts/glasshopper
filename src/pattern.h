@@ -73,7 +73,7 @@ struct Project {
   uint8_t scale;        // index into the scale table; 0 = chromatic (no key)
   uint8_t clockExt;     // 1 = follow incoming MIDI clock and Start/Stop
   uint8_t clockOutOff;  // 1 = don't send clock and Start/Stop
-  uint8_t theme;        // 0 = glass, 1 = flat (TE-style)
+  uint8_t theme;        // 0 = glass, 1 = flat, 2 = studio
   uint8_t reserved[27];
 };
 

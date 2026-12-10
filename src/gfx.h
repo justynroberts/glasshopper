@@ -18,7 +18,8 @@ constexpr RGB kGrey{0x9A, 0x9A, 0xA2};
 
 bool begin();                       // after display::begin()
 // 0 = glass (blurred backdrop, soft corners), 1 = flat (matte panels, small
-// corners, dot grid). Call renderBackground() after changing it.
+// corners, dot grid), 2 = studio (mid-grey, dark divider lines, square-ish
+// corners, no pattern). Call renderBackground() after changing it.
 void setTheme(uint8_t theme);
 uint8_t theme();
 void renderBackground(RGB tint);    // slow (~tens of ms): call on track change only

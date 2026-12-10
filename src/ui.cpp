@@ -935,7 +935,7 @@ void drawInfo() {
       {kClockIn, bool(P->clockExt), "clock source", P->clockExt ? "external" : "internal"},
       {kClockOut, !P->clockExt && !P->clockOutOff, "send clock",
        P->clockExt ? "off (ext)" : (P->clockOutOff ? "off" : "on")},
-      {kTheme, false, "theme", P->theme ? "flat" : "glass"},
+      {kTheme, false, "theme", P->theme == 2 ? "studio" : (P->theme == 1 ? "flat" : "glass")},
   };
   for (const auto &t : toggles) {
     if (t.on) gfx::fill(t.r.x, t.r.y, t.r.w, t.r.h, 14, kHi, 235);
@@ -1352,7 +1352,7 @@ void beginPress(const touch::Point &p) {
       return;
     }
     if (kTheme.hit(p.x, p.y, 3)) {
-      P->theme ^= 1;
+      P->theme = (P->theme + 1) % 3;  // glass -> flat -> studio
       applyTheme();
       changed();
       return;
@@ -1680,6 +1680,9 @@ void applyTheme() {
     const RGB flat[8] = {kOrange, kBlue, kGreen, kYellow, kRed, {0x9B, 0x6B, 0xFF}, {0x20, 0xC8, 0xE0}, kPink};
     for (int i = 0; i < kTracks; ++i) s_trackColors[i] = flat[i % 8];
     kHi = gfx::kWhite;
+  } else if (P->theme == 2) {  // studio: muted clip-like pastels, amber selection
+    for (int i = 0; i < kTracks; ++i) s_trackColors[i] = hsv(fmodf(10.f + i * 22.5f, 360.f), 0.5f, 0.92f);
+    kHi = {0xFF, 0xA8, 0x2E};
   } else {
     for (int i = 0; i < kTracks; ++i) s_trackColors[i] = hsv(fmodf(18.f + i * 22.5f, 360.f), 0.78f, 1.f);
     kHi = {0x30, 0xD1, 0x58};
@@ -1700,9 +1703,9 @@ void begin(Project *project, MidiOut *out) {
 }
 
 void show(uint8_t view, uint8_t track) {
-  // Test hook extras: track | 0x40 = flat theme, track | 0x20 = glass theme.
+  // Test hook extras: track | 0x20 = glass, 0x40 = flat, 0x60 = studio.
   if (track & 0x60) {
-    P->theme = (track & 0x40) ? 1 : 0;
+    P->theme = ((track & 0x60) >> 5) - 1;
     applyTheme();
     track &= 0x1F;
   }
