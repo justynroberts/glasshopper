@@ -1,0 +1,40 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+CYDSynth: firmware for a touch MIDI step sequencer (drum and lead patterns, 4 to 8 tracks) on a **Guition JC3248W535**. The board is an ESP32-S3 N16R8 with a 3.5" 320×480 AXS15231B QSPI panel and built-in touch, in a case, with a single USB-C port. MIDI goes out as a class-compliant USB MIDI device. Target synth: M-VAVE FM-1 (a USB MIDI device too, so it needs a host in between; it also has BLE MIDI and TRS MIDI in).
+
+Current state: bring-up firmware (display, touch, USB MIDI, eight note pads). The sequencer engine and UI are next.
+
+## Build / flash
+
+```bash
+pio run                                  # build (env jc3248w535)
+pio run -t upload                        # flash over USB MIDI, no buttons (see below)
+PLATFORMIO_BUILD_FLAGS=-DSELFTEST pio run -t upload   # sends C4 every second, for testing MIDI
+pio run -e diag -t upload --upload-port /dev/cu.usbmodemXXXX   # USB-Serial/JTAG build with Serial logs, no MIDI
+```
+
+The Homebrew `esptool` is broken (dead Python path). Use PlatformIO's bundled one.
+
+## USB: hard-won rules
+
+- **MIDI only, no CDC.** The firmware uses `ARDUINO_USB_MODE=0` (TinyUSB) with `ARDUINO_USB_CDC_ON_BOOT=0`. With CDC + MIDI composite, macOS never read the MIDI IN endpoint (packets queued and then dropped). Opening the CDC port also hung the board, because macOS's DTR/RTS toggling trips the core's reset-to-bootloader sequence. Don't add CDC back. For logs, use the `diag` env.
+- **Uploading.** `tools/upload_reset.py` (a PlatformIO pre-script) runs `tools/enter_bootloader.py` from a project `.venv` (created on first use, with python-rtmidi and pyserial). It sends SysEx `F0 7D 'C' 'Y' 'D' 01 F7` to the "CYDSynth" MIDI port, and the firmware calls `usb_persist_restart(RESTART_BOOTLOADER)`. The ROM bootloader then appears as the "USB JTAG/serial debug unit" port, which the script hands to esptool. Find that port by product name, not PID: TinyUSB firmware also reports 0x303A:0x1001.
+- **Fallbacks** if the board doesn't answer MIDI: Info (the "i" button) > Update mode on screen, or hold BOOT while plugging in.
+- **After flashing, use a watchdog reset** (`board_upload.after_reset = watchdog-reset`). With esptool's default RTS hard reset, the OTG firmware hung mid-enumeration (a frozen screen, and the device listed with no interfaces) until the board was power-cycled.
+- USB product and manufacturer names come from the `USB_PRODUCT` / `USB_MANUFACTURER` build flags.
+
+## Architecture
+
+- `src/board.h`: the pin map and screen rotation. The display pins come from GFX Library for Arduino's JC3248W535 device config. Touch is I2C SDA 4, SCL 8, address 0x3B.
+- `src/display.*`: GFX Library for Arduino 1.6.5. `Arduino_ESP32QSPI` feeds `Arduino_AXS15231B` (the `type1` init table), behind a full-frame `Arduino_Canvas` in PSRAM. The AXS15231B doesn't handle partial updates reliably, so always draw into the canvas and push the whole frame with `display::flush()`.
+- `src/touch.*`: reads the AXS15231B's built-in touch with an 11-byte command (`B5 AB A5 5A 00 00 00 08 ...`) and an 8-byte report, then maps native portrait coordinates to the rotated screen. Rotation 1 (landscape) is confirmed on the hardware.
+- `src/midi_out.h`: the transport-agnostic `MidiOut` interface (`send`, `poll`, `stats`, plus helpers). The sequencer must only talk to this interface. `UsbMidiOut` (`midi_usb.cpp`) is the transport today; USB host, BLE and TRS can be added as further implementations. `NullMidiOut` (`midi_null.cpp`) logs to Serial in the `diag` build.
+- `src/main.cpp`: the UI and loop. It polls touch every 10 ms, redraws only when state changes (plus once a second for uptime), and calls `delay(1)` on every pass so other tasks on core 1 get to run.
+
+## UI rules
+
+Follow `DESIGN.md` (flat Obsidian Depth palette, Spleen font, teal = active, pink = playhead and touch marker). The Info button with the FintonLabs credit must stay reachable from every screen.
