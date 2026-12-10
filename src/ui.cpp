@@ -17,7 +17,7 @@ using gfx::RGB;
 namespace ui {
 namespace {
 
-const char *kVersion = "0.7.0";
+const char *kVersion = "0.8.0";
 
 // ---- Colour ------------------------------------------------------------------
 // Every track has its own hue (OP-Z style); it tints the backdrop, lit pads
@@ -66,7 +66,7 @@ const Rect kChip{138, 4, 84, 50};
 constexpr int kBodyY = 60;
 constexpr int kBodyH = 256;
 
-enum View : uint8_t { V_PADS, V_NOTES, V_VEL, V_TRACK, V_SONG, V_FILES, V_TRACKS, V_INFO };
+enum View : uint8_t { V_PADS, V_NOTES, V_VEL, V_TRACK, V_SONG, V_FILES, V_TRACKS, V_INFO, V_KEY };
 constexpr int kTabs = 6;
 const Icon *kTabIcons[kTabs] = {&kIcon_steps, &kIcon_notes, &kIcon_velocity, &kIcon_track, &kIcon_song, &kIcon_sd};
 Rect tabRect(int i) { return {int16_t(226 + i * 42), 4, 39, 50}; }
@@ -88,8 +88,14 @@ Rect velRect(int i) { return {int16_t(8 + i * 26), kBodyY, 22, kBodyH}; }
 // Track page: five knobs, then five tall keys.
 constexpr int kKnobCy = kBodyY + 48, kKnobR = 32;
 int knobCx(int i) { return 48 + i * 96; }
-Rect keyRect(int i) { return {int16_t(6 + i * 95), 190, 87, 126}; }
-enum Key : uint8_t { K_TYPE, K_SWING, K_SEND, K_MUTE, K_CLEAR };
+Rect keyRect(int i) { return {int16_t(6 + i * 79), 190, 74, 126}; }
+enum Key : uint8_t { K_TYPE, K_SWING, K_KEY, K_SEND, K_MUTE, K_CLEAR };
+constexpr int kKeyCount = 6;
+
+// Key picker: 12 roots (6 x 2), 8 scales (4 x 2), done.
+Rect rootRect(int i) { return {int16_t(6 + (i % 6) * 79), int16_t(kBodyY + (i / 6) * 50), 74, 46}; }
+Rect scaleRect(int i) { return {int16_t(6 + (i % 4) * 119), int16_t(kBodyY + 106 + (i / 4) * 50), 113, 46}; }
+const Rect kKeyDone{346, 272, 130, 44};
 
 // Files: 4 x 4 slots and a side column (card, save, load, about).
 Rect slotRect(int i) { return {int16_t(6 + (i % 4) * 87), int16_t(kBodyY + (i / 4) * 66), 79, 58}; }
@@ -99,12 +105,15 @@ Rect sideRect(int i) { return {354, int16_t(kBodyY + i * 66), 120, 58}; }
 Rect patRect(int i) { return {int16_t(6 + (i % 8) * 59), int16_t(kBodyY + (i / 8) * 60), 55, 54}; }
 constexpr int kChainY = kBodyY + 124, kChainH = 52, kChainVisible = 8;
 Rect chainRect(int k) { return {int16_t(6 + k * 59), kChainY, 55, kChainH}; }
-Rect actRect(int i) { return {int16_t(6 + i * 79), int16_t(kChainY + kChainH + 12), 74, 68}; }
-enum Act : uint8_t { A_MODE, A_ADD, A_REMOVE, A_DUP, A_COPY, A_PASTE };
+Rect actRect(int i) { return {int16_t(6 + i * 67), int16_t(kChainY + kChainH + 12), 63, 68}; }
+enum Act : uint8_t { A_MODE, A_ADD, A_REMOVE, A_DUP, A_COPY, A_PASTE, A_CLEAR };
+constexpr int kActs = 7;
 
-const Rect kDialog{70, 60, 340, 210};
-const Rect kDialogClose{kDialog.x + kDialog.w - 120, kDialog.y + kDialog.h - 62, 108, 50};
-const Rect kDialogUpdate{kDialog.x + 12, kDialog.y + kDialog.h - 62, 140, 50};
+const Rect kDialog{20, 12, 440, 296};
+const Rect kClockIn{32, 132, 202, 64};
+const Rect kClockOut{246, 132, 202, 64};
+const Rect kDialogUpdate{32, 244, 140, 52};
+const Rect kDialogClose{340, 244, 108, 52};
 
 enum Field : uint8_t { F_CH, F_PGM, F_NOTE, F_LEN, F_RATE, F_SWING, F_BPM, F_NONE };
 const char *kKnobNames[5] = {"channel", "program", "note", "length", "rate"};
@@ -134,6 +143,7 @@ uint32_t s_lastStepCounter = 0;
 bool s_lastUsb = false;
 uint32_t s_armedAt = 0;  // clear / replace confirmation
 bool s_armedSave = false;
+int s_armedAct = -1;     // which song key is waiting for "sure?"
 char s_status[32] = "";
 
 enum Target : uint8_t { T_NONE, T_FIELD, T_PADS, T_GRID, T_KEYS, T_VEL, T_TRACKCELL, T_CHAIN, T_OTHER };
@@ -155,6 +165,50 @@ TrackConfig &cfg() { return P->cfg[s_sel]; }
 TrackSeq &part() { return P->patterns[s_pat].tracks[s_sel]; }
 RGB trackColor() { return s_trackColors[s_sel]; }
 int pageCount() { return (part().length + kPageSteps - 1) / kPageSteps; }
+uint8_t keyRoot() { return P->keyRoot % 12; }
+bool inKey(int n) { return inScale(n, keyRoot(), P->scale); }
+
+// Notes shown by the grid, top row first: every note, or only the notes in
+// the key. s_noteTop is always one of them; rows past note 0 get -1.
+void gridRows(int out[kRows]) {
+  int n = s_noteTop;
+  for (int r = 0; r < kRows; ++r) {
+    out[r] = n;
+    do --n; while (n >= 0 && !inKey(n));
+  }
+}
+// Nearest note in the key at or above (dir 1) / below (dir -1) n.
+int snapToKey(int n, int dir) {
+  for (int k = 0; k < 12; ++k) {
+    const int m = n + k * dir;
+    if (inKey(m)) return m;
+  }
+  return constrain(n, 0, 127);
+}
+// Move s_noteTop by `rows` notes of the key (positive = up), keeping the grid full.
+int stepInKey(int n, int rows) {
+  for (; rows > 0; --rows) {
+    const int m = snapToKey(n + 1, 1);
+    if (m > 127 || !inKey(m)) break;
+    n = m;
+  }
+  for (; rows < 0; ++rows) {
+    const int m = snapToKey(n - 1, -1);
+    if (m < 0 || !inKey(m)) break;
+    n = m;
+  }
+  return n;
+}
+int lowestTop() {  // smallest top that still fills every row
+  int n = snapToKey(0, 1);
+  return stepInKey(n, kRows - 1);
+}
+void clampNoteTop() {
+  s_noteTop = snapToKey(constrain(s_noteTop, 0, 127), -1);
+  if (!inKey(s_noteTop)) s_noteTop = snapToKey(s_noteTop, 1);
+  s_noteTop = max(s_noteTop, lowestTop());
+}
+
 // Playhead of a track, but only when the pattern on screen is the one playing.
 int8_t playPos(int track) { return seq::currentPattern() == s_pat ? seq::position(track) : -1; }
 bool usesPages(View v) { return v == V_PADS || v == V_NOTES || v == V_VEL; }
@@ -246,9 +300,16 @@ void drawTopBar() {
   const bool tempoActive = s_press.active && s_press.field == F_BPM;
   gfx::glass(kTempo.x, kTempo.y, kTempo.w, kTempo.h, 14, tempoActive ? 50 : 22);
   char buf[16];
-  snprintf(buf, sizeof(buf), "%d", P->bpm);
+  if (P->clockExt) {  // following MIDI clock: show the incoming tempo
+    const uint16_t ext = seq::externalBpm();
+    if (ext) snprintf(buf, sizeof(buf), "%d", ext);
+    else snprintf(buf, sizeof(buf), "--");
+  } else {
+    snprintf(buf, sizeof(buf), "%d", P->bpm);
+  }
   gfx::text(kTempo.x + 6, kTempo.y + 38, buf, gfx::kWhite, kFontBig);
-  gfx::text(kTempo.x + 6 + int(strlen(buf)) * 16 + 2, kTempo.y + 38, "bpm", gfx::kGrey, kFontTiny);
+  gfx::text(kTempo.x + 6 + int(strlen(buf)) * 16 + 2, kTempo.y + 38, P->clockExt ? "ext" : "bpm",
+            P->clockExt ? kHi : gfx::kGrey, kFontTiny);
 
   const TrackConfig &t = cfg();
   const bool chipActive = s_view == V_TRACKS;
@@ -262,7 +323,7 @@ void drawTopBar() {
 
   for (int i = 0; i < kTabs; ++i) {
     const Rect r = tabRect(i);
-    const bool active = s_view == i;
+    const bool active = s_view == i || (s_view == V_KEY && i == V_TRACK);
     if (active) gfx::fill(r.x, r.y, r.w, r.h, 14, kHi, 235);
     else gfx::glass(r.x, r.y, r.w, r.h, 14);
     gfx::iconCentered(*kTabIcons[i], r.cx(), r.cy(), active ? gfx::kInk : gfx::kWhite);
@@ -335,23 +396,34 @@ void drawNotes() {
   const int8_t pos = playPos(s_sel);
   char buf[8];
 
-  // Key column: drag to scroll, tap to hear a note.
+  int rows[kRows];
+  gridRows(rows);
+  const bool keyed = P->scale != 0;
+  auto isRoot = [&](int n) { return keyed ? (n - keyRoot() + 120) % 12 == 0 : n % 12 == 0; };
+
+  // Key column: drag to scroll, tap to hear a note. In a key, roots are marked.
   gfx::glass(kKeys.x, kKeys.y, kKeys.w, kKeys.h, 12);
   for (int r = 0; r < kRows; ++r) {
-    const int n = s_noteTop - r;
+    const int n = rows[r];
+    if (n < 0) continue;
     const int y = kGridY + r * kRowH;
-    if (isBlackKey(n)) gfx::fill(kKeys.x + 2, y + 2, kKeys.w - 4, kRowH - 4, 5, gfx::kInk, 150);
+    if (keyed && isRoot(n)) gfx::fill(kKeys.x + 2, y + 2, kKeys.w - 4, kRowH - 4, 5, trackColor(), 90);
+    else if (!keyed && isBlackKey(n)) gfx::fill(kKeys.x + 2, y + 2, kKeys.w - 4, kRowH - 4, 5, gfx::kInk, 150);
     noteName(uint8_t(n), buf, sizeof(buf));
-    gfx::text(kKeys.x + 4, y + 20, buf, n % 12 == 0 ? gfx::kWhite : gfx::kGrey, kFontSmall);
+    gfx::text(kKeys.x + 4, y + 20, buf, isRoot(n) ? gfx::kWhite : gfx::kGrey, kFontSmall);
   }
 
   const int gw = kPageSteps * kColW, gh = kRows * kRowH;
   gfx::glass(kGridX - 2, kGridY, gw + 4, gh, 12, 14, 40, 90);
   for (int r = 0; r < kRows; ++r) {
-    const int n = s_noteTop - r;
+    const int n = rows[r];
     const int y = kGridY + r * kRowH;
-    if (isBlackKey(n)) gfx::fill(kGridX, y, gw, kRowH, 0, gfx::kInk, 70);
-    if (r > 0) gfx::fill(kGridX, y, gw, 1, 0, gfx::kWhite, n % 12 == 11 ? 50 : 16);
+    if (n < 0) {
+      gfx::fill(kGridX, y, gw, kRowH, 0, gfx::kInk, 150);
+      continue;
+    }
+    if (keyed ? isRoot(n) : isBlackKey(n)) gfx::fill(kGridX, y, gw, kRowH, 0, keyed ? gfx::kWhite : gfx::kInk, keyed ? 14 : 70);
+    if (r > 0) gfx::fill(kGridX, y, gw, 1, 0, gfx::kWhite, isRoot(rows[r - 1]) ? 50 : 16);
   }
   for (int k = 1; k < kPageSteps; ++k) {
     gfx::fill(kGridX + k * kColW, kGridY, 1, gh, 0, gfx::kWhite, k % 4 == 0 ? 60 : 18);
@@ -366,10 +438,19 @@ void drawNotes() {
     if (i == pos) gfx::fill(x, kGridY, kColW, gh, 0, kHi, 60);
     const Step &s = t.steps[i];
     if (!s.on) continue;
-    const int row = s_noteTop - s.note;
-    if (row < 0) gfx::fill(x + 4, kGridY + 2, kColW - 8, 4, 2, c, 255);  // note above the view
-    else if (row >= kRows) gfx::fill(x + 4, kGridY + gh - 6, kColW - 8, 4, 2, c, 255);  // below
-    else gfx::fill(x + 2, kGridY + row * kRowH + 3, kColW - 4, kRowH - 6, 6, c, uint8_t(150 + s.vel * 105 / 127));
+    int row = -1;
+    for (int r = 0; r < kRows; ++r) {
+      if (rows[r] >= 0 && rows[r] <= s.note) {  // first row at or below the note
+        row = r;
+        break;
+      }
+    }
+    if (s.note > rows[0]) gfx::fill(x + 4, kGridY + 2, kColW - 8, 4, 2, c, 255);  // note above the view
+    else if (row < 0) gfx::fill(x + 4, kGridY + gh - 6, kColW - 8, 4, 2, c, 255);  // below
+    else if (rows[row] == s.note)
+      gfx::fill(x + 2, kGridY + row * kRowH + 3, kColW - 4, kRowH - 6, 6, c, uint8_t(150 + s.vel * 105 / 127));
+    else  // out of key: outlined, on the row below it
+      gfx::fill(x + 6, kGridY + row * kRowH + 3, kColW - 12, kRowH - 6, 6, c, 90);
   }
 }
 
@@ -446,6 +527,19 @@ void drawTrackPage() {
     snprintf(buf, sizeof(buf), "%d%%", P->swing);
     gfx::textCentered(r.cx(), r.y + r.h - 30, buf, gfx::kWhite, kFontMid, 8);
     gfx::textCentered(r.cx(), r.y + r.h - 12, "swing", gfx::kGrey, kFontSmall, 6);
+  }
+  {
+    const Rect r = keyRect(K_KEY);
+    gfx::glass(r.x, r.y, r.w, r.h, 16);
+    if (P->scale) {
+      noteName(uint8_t(keyRoot() + 60), buf, sizeof(buf));
+      buf[strlen(buf) - 1] = 0;  // "C4" -> "C"
+    } else {
+      snprintf(buf, sizeof(buf), "off");
+    }
+    gfx::textBoxCentered(r.cx(), r.y + 46, buf, P->scale ? gfx::kWhite : gfx::kGrey, kFontLarge, false);
+    gfx::textCentered(r.cx(), r.y + r.h - 30, P->scale ? scaleName(P->scale) : "chrom", gfx::kWhite, kFontSmall, 6);
+    gfx::textCentered(r.cx(), r.y + r.h - 12, "key", gfx::kGrey, kFontSmall, 6);
   }
   if (t.program == kNoProgram) snprintf(buf, sizeof(buf), "pgm");
   else snprintf(buf, sizeof(buf), "pgm %d", t.program + 1);
@@ -530,17 +624,19 @@ void drawSong() {
     gfx::fill(x, kChainY + kChainH + 4, w, 3, 1, gfx::kWhite, 200);
   }
 
-  const bool pasteArmed = armed(now) && !s_armedSave;
+  const bool pasteArmed = armed(now) && s_armedAct == A_PASTE;
+  const bool clearArmed = armed(now) && s_armedAct == A_CLEAR;
   struct A { const Icon *icon; const char *label; bool lit; RGB color; bool enabled; };
-  const A acts[6] = {
+  const A acts[kActs] = {
       {P->songMode ? &kIcon_chain : &kIcon_loop, P->songMode ? "song" : "loop", bool(P->songMode), kHi, true},
       {&kIcon_add, "add", false, gfx::kWhite, P->chainLen < kChainMax},
       {&kIcon_remove, "remove", false, gfx::kWhite, P->chainLen > 1},
       {&kIcon_dup, "dup", false, gfx::kWhite, true},
       {&kIcon_copy, "copy", false, gfx::kWhite, true},
       {&kIcon_paste, pasteArmed ? "sure?" : "paste", pasteArmed, kRed, s_hasClip},
+      {&kIcon_clear, clearArmed ? "sure?" : "clear", clearArmed, kRed, !patternEmpty(P->patterns[s_pat])},
   };
-  for (int i = 0; i < 6; ++i) {
+  for (int i = 0; i < kActs; ++i) {
     const Rect r = actRect(i);
     if (acts[i].lit) gfx::fill(r.x, r.y, r.w, r.h, 14, acts[i].color, 235);
     else gfx::glass(r.x, r.y, r.w, r.h, 14);
@@ -548,6 +644,37 @@ void drawSong() {
     gfx::iconCentered(*acts[i].icon, r.cx(), r.y + 24, fg, acts[i].enabled ? 255 : 70);
     gfx::textCentered(r.cx(), r.y + r.h - 12, acts[i].label, fg, kFontMid, 8);
   }
+}
+
+void drawKeyPicker() {
+  char buf[8];
+  for (int i = 0; i < 12; ++i) {
+    const Rect r = rootRect(i);
+    const bool sel = P->scale && i == keyRoot();
+    if (sel) gfx::fill(r.x, r.y, r.w, r.h, 12, kHi, 235);
+    else gfx::glass(r.x, r.y, r.w, r.h, 12);
+    noteName(uint8_t(60 + i), buf, sizeof(buf));
+    buf[strlen(buf) - 1] = 0;
+    gfx::textBoxCentered(r.cx(), r.cy(), buf, sel ? gfx::kInk : gfx::kWhite, kFontLarge, false);
+  }
+  for (int i = 0; i < kScales; ++i) {
+    const Rect r = scaleRect(i);
+    const bool sel = i == P->scale;
+    if (sel) gfx::fill(r.x, r.y, r.w, r.h, 12, kHi, 235);
+    else gfx::glass(r.x, r.y, r.w, r.h, 12);
+    gfx::textCentered(r.cx(), r.cy() + 5, i == 0 ? "off" : scaleName(i), sel ? gfx::kInk : gfx::kWhite, kFontMid, 8);
+  }
+  char line[40];
+  if (P->scale) {
+    noteName(uint8_t(60 + keyRoot()), buf, sizeof(buf));
+    buf[strlen(buf) - 1] = 0;
+    snprintf(line, sizeof(line), "grid in %s %s", buf, scaleName(P->scale));
+  } else {
+    snprintf(line, sizeof(line), "grid shows every note");
+  }
+  gfx::text(10, kKeyDone.cy() + 5, line, gfx::kGrey, kFontMid);
+  gfx::fill(kKeyDone.x, kKeyDone.y, kKeyDone.w, kKeyDone.h, 14, gfx::kWhite, 235);
+  gfx::textCentered(kKeyDone.cx(), kKeyDone.cy() + 5, "done", gfx::kInk, kFontMid, 8);
 }
 
 void drawFiles() {
@@ -589,7 +716,7 @@ void drawFiles() {
   r = sideRect(3);
   gfx::glass(r.x, r.y, r.w, r.h, 14);
   gfx::icon(kIcon_info, r.x + 12, r.cy() - 11, gfx::kWhite);
-  gfx::text(r.x + 42, r.cy() + 5, "about", gfx::kWhite, kFontMid);
+  gfx::text(r.x + 42, r.cy() + 5, "setup", gfx::kWhite, kFontMid);
 }
 
 void drawInfo() {
@@ -598,13 +725,32 @@ void drawInfo() {
   char line[48];
   snprintf(line, sizeof(line), "CYDSynth %s", kVersion);
   gfx::text(kDialog.x + 48, kDialog.y + 35, line, gfx::kWhite, kFontMid);
-  gfx::text(kDialog.x + 20, kDialog.y + 64, "Made by FintonLabs", gfx::kWhite, kFontMid);
-  gfx::text(kDialog.x + 20, kDialog.y + 82, "fintonlabs.com", gfx::kGrey, kFontSmall);
-  gfx::text(kDialog.x + 20, kDialog.y + 100, "Icons: Solar by 480 Design, CC BY 4.0", gfx::kGrey, kFontSmall);
+  gfx::text(kDialog.x + 20, kDialog.y + 60, "Made by FintonLabs", gfx::kWhite, kFontMid);
+  gfx::text(kDialog.x + 20, kDialog.y + 77, "fintonlabs.com", gfx::kGrey, kFontSmall);
+  gfx::text(kDialog.x + 20, kDialog.y + 93, "Icons: Solar by 480 Design, CC BY 4.0", gfx::kGrey, kFontSmall);
   const MidiOut::Stats st = M->stats();
   snprintf(line, sizeof(line), "USB %s  sent %lu  dropped %lu", M->connected() ? "on" : "off",
            (unsigned long)st.sent, (unsigned long)st.dropped);
-  gfx::text(kDialog.x + 20, kDialog.y + 118, line, gfx::kGrey, kFontSmall);
+  gfx::text(kDialog.x + 20, kDialog.y + 109, line, gfx::kGrey, kFontSmall);
+
+  // MIDI clock: follow incoming clock, and/or send ours.
+  const struct { Rect r; bool on; const char *title; const char *value; } toggles[2] = {
+      {kClockIn, bool(P->clockExt), "clock source", P->clockExt ? "external" : "internal"},
+      {kClockOut, !P->clockExt && !P->clockOutOff, "send clock",
+       P->clockExt ? "off (external)" : (P->clockOutOff ? "off" : "on")},
+  };
+  for (const auto &t : toggles) {
+    if (t.on) gfx::fill(t.r.x, t.r.y, t.r.w, t.r.h, 14, kHi, 235);
+    else gfx::glass(t.r.x, t.r.y, t.r.w, t.r.h, 14);
+    gfx::text(t.r.x + 14, t.r.y + 24, t.title, t.on ? gfx::kInk : gfx::kGrey, kFontSmall);
+    gfx::text(t.r.x + 14, t.r.y + 48, t.value, t.on ? gfx::kInk : gfx::kWhite, kFontMid);
+  }
+  if (P->clockExt) {
+    const uint16_t ext = seq::externalBpm();
+    if (ext) snprintf(line, sizeof(line), "receiving clock: %d bpm", ext);
+    else snprintf(line, sizeof(line), "no clock coming in");
+    gfx::text(kDialog.x + 20, kDialog.y + 210, line, ext ? kHi : gfx::kGrey, kFontSmall);
+  }
 
   gfx::fill(kDialogClose.x, kDialogClose.y, kDialogClose.w, kDialogClose.h, 14, gfx::kWhite, 235);
   gfx::textCentered(kDialogClose.cx(), kDialogClose.cy() + 5, "close", gfx::kInk, kFontMid, 8);
@@ -629,6 +775,7 @@ void draw() {
       case V_VEL: drawVelocity(); break;
       case V_TRACK: drawTrackPage(); break;
       case V_SONG: drawSong(); break;
+      case V_KEY: drawKeyPicker(); break;
       case V_FILES: drawFiles(); break;
       case V_TRACKS: drawTracks(); break;
       default: break;
@@ -641,7 +788,8 @@ void draw() {
 // ---- Touch ---------------------------------------------------------------------
 void selectTrack(int i) {
   s_sel = constrain(i, 0, kTracks - 1);
-  s_noteTop = constrain(int(cfg().note) + 4, kRows - 1, 127);
+  s_noteTop = int(cfg().note) + 4;
+  clampNoteTop();
   s_page = constrain(s_page, 0, pageCount() - 1);
   s_dirty = true;
 }
@@ -653,6 +801,7 @@ void selectPattern(int i) {
 }
 
 void openView(View v) {
+  s_armedAct = -1;
   if (v == V_FILES) {
     sdcard::refresh();
     s_status[0] = 0;
@@ -688,7 +837,10 @@ void gridTouched(int x, int y, bool first) {
   if (x < kGridX || k < 0 || k >= kPageSteps || row < 0 || row >= kRows) return;
   const int i = s_page * kPageSteps + k;
   if (i >= t.length) return;
-  const uint8_t n = uint8_t(s_noteTop - row);
+  int rows[kRows];
+  gridRows(rows);
+  if (rows[row] < 0) return;
+  const uint8_t n = uint8_t(rows[row]);
   const int key = i * 128 + n;
   if (key == s_press.last) return;
   Step &s = t.steps[i];
@@ -765,7 +917,7 @@ void songPress(const touch::Point &p, uint32_t now) {
     s_press.startValue = s_chainScroll;
     return;
   }
-  for (int i = 0; i < 6; ++i) {
+  for (int i = 0; i < kActs; ++i) {
     if (!actRect(i).hit(p.x, p.y, 3)) continue;
     switch (Act(i)) {
       case A_MODE:
@@ -808,13 +960,27 @@ void songPress(const touch::Point &p, uint32_t now) {
         break;
       case A_PASTE:
         if (!s_hasClip) break;
-        if (patternEmpty(P->patterns[s_pat]) || (armed(now) && !s_armedSave)) {
+        if (patternEmpty(P->patterns[s_pat]) || (armed(now) && s_armedAct == A_PASTE)) {
           memcpy(&P->patterns[s_pat], &s_clip, sizeof(PatternData));
           s_armedAt = 0;
           changed();
         } else {
           s_armedAt = now;  // overwriting a pattern with notes needs a second tap
           s_armedSave = false;
+          s_armedAct = A_PASTE;
+          s_dirty = true;
+        }
+        break;
+      case A_CLEAR:  // every track of this pattern; lengths and rates go back to one bar of 1/16
+        if (patternEmpty(P->patterns[s_pat])) break;
+        if (armed(now) && s_armedAct == A_CLEAR) {
+          clearPattern(*P, P->patterns[s_pat]);
+          s_armedAt = 0;
+          changed();
+        } else {
+          s_armedAt = now;
+          s_armedSave = false;
+          s_armedAct = A_CLEAR;
           s_dirty = true;
         }
         break;
@@ -833,7 +999,40 @@ void beginPress(const touch::Point &p) {
   const uint32_t now = millis();
   s_lastTouch = now;
 
+  if (s_view == V_KEY && p.y >= kBodyY - 3) {
+    for (int i = 0; i < 12; ++i) {
+      if (rootRect(i).hit(p.x, p.y, 2)) {
+        P->keyRoot = uint8_t(i);
+        if (!P->scale) P->scale = 1;  // picking a root turns the key on (major)
+        clampNoteTop();
+        seq::preview(cfg().channel, uint8_t(48 + i), 100);
+        changed();
+      }
+    }
+    for (int i = 0; i < kScales; ++i) {
+      if (scaleRect(i).hit(p.x, p.y, 2)) {
+        P->scale = uint8_t(i);
+        clampNoteTop();
+        changed();
+      }
+    }
+    if (kKeyDone.hit(p.x, p.y, 4)) openView(V_NOTES);
+    return;
+  }
+
   if (s_view == V_INFO) {
+    if (kClockIn.hit(p.x, p.y, 3)) {
+      P->clockExt ^= 1;
+      seq::stop();
+      if (!P->clockExt) seq::setBpm(P->bpm);  // back on the internal timer
+      changed();
+      return;
+    }
+    if (kClockOut.hit(p.x, p.y, 3)) {
+      if (!P->clockExt) P->clockOutOff ^= 1;
+      changed();
+      return;
+    }
     if (kDialogUpdate.hit(p.x, p.y, 4)) {
       gfx::beginFrame();
       gfx::glass(60, 120, 360, 80, 20);
@@ -856,7 +1055,7 @@ void beginPress(const touch::Point &p) {
       else seq::play(s_pat, s_chainSel);
       s_dirty = true;
     } else if (kTempo.hit(p.x, p.y, 2)) {
-      startField(F_BPM);
+      if (!P->clockExt) startField(F_BPM);
     } else if (kChip.hit(p.x, p.y, 2)) {
       if (s_view == V_TRACKS) openView(s_returnView);
       else {
@@ -906,7 +1105,7 @@ void beginPress(const touch::Point &p) {
         startField(f);
         break;
       }
-      for (int k = 0; k < 5; ++k) {
+      for (int k = 0; k < kKeyCount; ++k) {
         if (!keyRect(k).hit(p.x, p.y, 3)) continue;
         TrackConfig &t = cfg();
         switch (Key(k)) {
@@ -915,16 +1114,18 @@ void beginPress(const touch::Point &p) {
             changed();
             break;
           case K_SWING: startField(F_SWING); break;
+          case K_KEY: openView(V_KEY); break;
           case K_SEND: sendProgramNow(); s_dirty = true; break;
           case K_MUTE: t.muted ^= 1; changed(); break;
           case K_CLEAR:
-            if (armed(now) && !s_armedSave) {
+            if (armed(now) && !s_armedSave && s_armedAct < 0) {
               for (Step &s : part().steps) s.on = 0;
               s_armedAt = 0;
               changed();
             } else {
               s_armedAt = now;
               s_armedSave = false;
+              s_armedAct = -1;
               s_dirty = true;
             }
             break;
@@ -1001,7 +1202,7 @@ void movePress(const touch::Point &p) {
     case T_VEL: velTouched(p.x, p.y); break;
     case T_KEYS: {
       // Drag the keyboard: pulling down reveals higher notes.
-      const int top = constrain(s_press.startValue + (p.y - s_press.y0) / kRowH, kRows - 1, 127);
+      const int top = max(stepInKey(s_press.startValue, (p.y - s_press.y0) / kRowH), lowestTop());
       if (top != s_noteTop) {
         s_noteTop = top;
         s_press.dragged = true;
@@ -1055,7 +1256,9 @@ void endPress() {
     case T_KEYS:
       if (!s_press.dragged) {
         const int row = (s_press.y0 - kGridY) / kRowH;
-        if (row >= 0 && row < kRows) seq::preview(cfg().channel, uint8_t(s_noteTop - row), 100);
+        int rows[kRows];
+        gridRows(rows);
+        if (row >= 0 && row < kRows && rows[row] >= 0) seq::preview(cfg().channel, uint8_t(rows[row]), 100);
       }
       break;
     case T_CHAIN:
@@ -1115,7 +1318,7 @@ void begin(Project *project, MidiOut *out) {
 
 void show(uint8_t view, uint8_t track) {
   selectTrack(track);
-  if (view <= V_INFO) openView(View(view));
+  if (view <= V_KEY) openView(View(view));
   draw();
 }
 
@@ -1143,6 +1346,11 @@ void update() {
     if (s_view != V_INFO && s_view != V_FILES) s_dirty = true;
   }
   followPlayhead(now);
+  static uint16_t lastExt = 0;
+  if (P->clockExt && seq::externalBpm() != lastExt) {  // incoming tempo shown in the top bar
+    lastExt = seq::externalBpm();
+    s_dirty = true;
+  }
   const bool usb = M->connected();
   if (usb != s_lastUsb) {
     s_lastUsb = usb;

@@ -40,8 +40,7 @@ void setup() {
 }
 
 void loop() {
-  s_out.poll();
-  ui::update();
+  ui::update();  // MIDI input is polled by the sequencer task
   uint8_t mode, track;
   if (s_out.takeUiCommand(mode, track)) {
     ui::show(mode, track);

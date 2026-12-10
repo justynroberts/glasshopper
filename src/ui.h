@@ -9,6 +9,6 @@ namespace ui {
 
 void begin(Project *project, MidiOut *out);
 void update();  // poll touch and redraw when something changed
-void show(uint8_t view, uint8_t track);  // test hook: 0 pads, 1 notes, 2 velocity, 3 track, 4 song, 5 files, 6 tracks, 7 info
+void show(uint8_t view, uint8_t track);  // test hook: 0 pads, 1 notes, 2 velocity, 3 track, 4 song, 5 files, 6 tracks, 7 setup/info, 8 key picker
 
 }  // namespace ui

@@ -142,6 +142,10 @@ void UsbMidiOut::poll() {
   midiEventPacket_t pkt;
   while (s_midi.readPacket(&pkt)) {
     const uint8_t cin = pkt.header & 0x0F;
+    if (cin == 0x0F && pkt.byte1 >= 0xF8) {  // single-byte realtime: clock, start, stop
+      if (realtimeHandler_) realtimeHandler_(pkt.byte1);
+      continue;
+    }
     const uint8_t n = (cin == 0x4 || cin == 0x7) ? 3 : (cin == 0x6) ? 2 : (cin == 0x5) ? 1 : 0;
     const uint8_t bytes[3] = {pkt.byte1, pkt.byte2, pkt.byte3};
     for (uint8_t i = 0; i < n; ++i) {

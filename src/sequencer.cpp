@@ -30,6 +30,14 @@ volatile int s_startPattern = 0, s_startChain = 0;
 
 uint32_t s_tick = 0;  // engine ticks since the current pattern started
 
+// External clock: each incoming F8 is worth kPpqn/24 engine ticks.
+volatile uint32_t s_extTicks = 0;      // ticks owed by received clocks
+volatile int64_t s_lastClockUs = 0;
+volatile uint32_t s_clockUs = 20833;   // smoothed clock interval (120 BPM)
+
+bool external() { return s_proj->clockExt; }
+bool clockOut() { return !s_proj->clockExt && !s_proj->clockOutOff; }
+
 struct Pending {
   bool used;
   uint8_t ch;
@@ -113,9 +121,9 @@ void patternEnd() {
 
 void onTick() {
   if (s_tick >= patternTicks(s_proj->patterns[s_cur])) patternEnd();
-  // MIDI clock runs at 24 PPQN: every 4th engine tick (the clock never resets).
+  // MIDI clock out at 24 PPQN: every 4th engine tick (the count never resets).
   static uint32_t clockTick = 0;
-  if (clockTick++ % (kPpqn / 24) == 0) {
+  if (clockTick++ % (kPpqn / 24) == 0 && clockOut()) {
     s_out->realtime(0xF8);
   }
   const uint8_t swing = s_proj->swing < 50 ? 50 : (s_proj->swing > 75 ? 75 : s_proj->swing);
@@ -133,10 +141,32 @@ void onTick() {
 
 void timerCb(void *) { xTaskNotifyGive(s_task); }
 
+// Incoming realtime messages, from s_out->poll() on this task.
+void onRealtime(uint8_t b) {
+  if (!external()) return;
+  switch (b) {
+    case 0xF8: {
+      const int64_t now = esp_timer_get_time();
+      const int64_t dt = now - s_lastClockUs;
+      s_lastClockUs = now;
+      if (dt > 2000 && dt < 125000) {  // 20..1250 BPM: ignore gaps after a pause
+        s_clockUs = (s_clockUs * 7 + uint32_t(dt)) / 8;
+        s_tickUs = s_clockUs / (kPpqn / 24);  // note lengths follow the incoming tempo
+      }
+      if (s_playing) s_extTicks += kPpqn / 24;
+      break;
+    }
+    case 0xFA: s_startReq = true; break;  // start from the top
+    case 0xFB: s_playing = true; break;   // continue where it stopped
+    case 0xFC: s_stopReq = true; break;
+  }
+}
+
 void task(void *) {
   for (;;) {
-    // Wake on each engine tick, or every 5 ms to release preview notes while stopped.
-    const uint32_t ticks = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5));
+    // Wake on each engine tick, or every 1 ms to read MIDI input and release notes.
+    uint32_t ticks = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1));
+    s_out->poll();
 
     if (s_startReq) {
       s_startReq = false;
@@ -154,14 +184,15 @@ void task(void *) {
         const TrackConfig &c = s_proj->cfg[t];
         if (c.program != kNoProgram) s_out->programChange(c.channel, c.program);
       }
-      s_out->realtime(0xFA);
+      if (clockOut()) s_out->realtime(0xFA);
+      s_extTicks = 0;  // external: the first clock after Start plays step 1
       s_playing = true;
     }
     if (s_stopReq) {
       s_stopReq = false;
       if (s_playing) {
         s_playing = false;
-        s_out->realtime(0xFC);
+        if (clockOut()) s_out->realtime(0xFC);
       }
       releaseAll();
       for (int t = 0; t < kTracks; ++t) {
@@ -176,6 +207,10 @@ void task(void *) {
       else s_out->programChange(m.ch, m.a);
     }
 
+    if (external()) {  // the timer is ignored; received clocks drive the engine
+      ticks = s_extTicks;
+      s_extTicks = 0;
+    }
     if (s_playing) {
       for (uint32_t i = 0; i < ticks; ++i) {
         onTick();
@@ -195,6 +230,7 @@ void begin(MidiOut *out, Project *project) {
   }
   s_tickUs = periodUs(project->bpm);
   s_previewQ = xQueueCreate(16, sizeof(Msg));
+  out->setRealtimeHandler(onRealtime);
   xTaskCreatePinnedToCore(task, "seq", 4096, nullptr, 10, &s_task, 0);
 
   const esp_timer_create_args_t args = {.callback = timerCb,
@@ -214,7 +250,13 @@ void play(int pattern, int chainPos) {
 void stop() { s_stopReq = true; }
 bool playing() { return s_playing || s_startReq; }
 
+uint16_t externalBpm() {
+  if (esp_timer_get_time() - s_lastClockUs > 500000) return 0;  // no clock coming in
+  return uint16_t((60000000ULL + s_clockUs * 12) / (uint64_t(s_clockUs) * 24));
+}
+
 void setBpm(uint16_t bpm) {
+  if (s_proj->clockExt) return;
   s_tickUs = periodUs(bpm);
   esp_timer_stop(s_timer);
   esp_timer_start_periodic(s_timer, s_tickUs);

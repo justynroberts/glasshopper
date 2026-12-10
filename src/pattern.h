@@ -56,7 +56,17 @@ struct Project {
   uint8_t chain[kChainMax];
   TrackConfig cfg[kTracks];
   PatternData patterns[kPatterns];
+  // Fields from here on were added later. All-zero is the default, so older
+  // saves (shorter) load with them zeroed; take new fields from `reserved`.
+  uint8_t keyRoot;      // 0..11 (C..B)
+  uint8_t scale;        // index into the scale table; 0 = chromatic (no key)
+  uint8_t clockExt;     // 1 = follow incoming MIDI clock and Start/Stop
+  uint8_t clockOutOff;  // 1 = don't send clock and Start/Stop
+  uint8_t reserved[28];
 };
+
+// Smallest saved project still accepted: the layout before keyRoot.
+constexpr uint32_t kProjectMinSize = 66325;
 
 void loadDefaultProject(Project &p);
 void clearPattern(const Project &p, PatternData &d);  // empty, notes on each track's root
@@ -65,4 +75,8 @@ uint32_t patternTicks(const PatternData &d);  // duration: the longest track
 int rateTicks(uint8_t rate);                  // engine ticks per step for a rate index
 const char *rateName(uint8_t rate);           // "1/16"
 uint8_t defaultGate(TrackType t);
+
+constexpr int kScales = 8;
+const char *scaleName(uint8_t scale);  // "major"
+bool inScale(int note, uint8_t root, uint8_t scale);
 void noteName(uint8_t note, char *out, int len);  // 60 -> "C4"

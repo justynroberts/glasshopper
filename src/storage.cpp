@@ -27,9 +27,10 @@ bool load(Project &p) {
   File f = LittleFS.open(kPath, "r");
   if (!f) return false;
   uint32_t fmt = 0, size = 0;
-  Project *tmp = static_cast<Project *>(ps_malloc(sizeof(Project)));  // PSRAM scratch copy
+  Project *tmp = static_cast<Project *>(ps_calloc(1, sizeof(Project)));  // PSRAM scratch copy, zeroed
   const bool ok = tmp && f.read(reinterpret_cast<uint8_t *>(&fmt), 4) == 4 && fmt == kFormat &&
-                  f.read(reinterpret_cast<uint8_t *>(&size), 4) == 4 && size == sizeof(Project) &&
+                  f.read(reinterpret_cast<uint8_t *>(&size), 4) == 4 && size >= kProjectMinSize &&
+                  size <= sizeof(Project) &&
                   f.read(reinterpret_cast<uint8_t *>(tmp), size) == size;
   f.close();
   if (ok) memcpy(&p, tmp, sizeof(Project));

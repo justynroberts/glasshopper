@@ -70,14 +70,14 @@ bool load(int slot, Project &p) {
   uint8_t magic[4];
   uint8_t version = 0;
   uint32_t size = 0;
-  Project *tmp = static_cast<Project *>(ps_malloc(sizeof(Project)));  // PSRAM scratch copy
+  Project *tmp = static_cast<Project *>(ps_calloc(1, sizeof(Project)));  // PSRAM scratch copy, zeroed
   if (!tmp) {
     f.close();
     return false;
   }
   bool ok = f.read(magic, 4) == 4 && memcmp(magic, kMagic, 4) == 0 && f.read(&version, 1) == 1 &&
             version == kVersion && f.read(reinterpret_cast<uint8_t *>(&size), 4) == 4 &&
-            size == sizeof(Project) && f.read(reinterpret_cast<uint8_t *>(tmp), size) == size;
+            size >= kProjectMinSize && size <= sizeof(Project) && f.read(reinterpret_cast<uint8_t *>(tmp), size) == size;
   f.close();
   if (ok) memcpy(&p, tmp, sizeof(Project));
   free(tmp);

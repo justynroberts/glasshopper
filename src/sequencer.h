@@ -16,7 +16,9 @@ void play(int pattern, int chainPos);
 void stop();
 bool playing();
 
-void setBpm(uint16_t bpm);  // also stored in the pattern by the caller
+void setBpm(uint16_t bpm);  // also stored in the project by the caller; ignored on external clock
+// Tempo of the incoming MIDI clock, or 0 when none is arriving.
+uint16_t externalBpm();
 
 // Current step of a track in the playing pattern, or -1 when stopped.
 int8_t position(int track);

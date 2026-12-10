@@ -11,8 +11,12 @@ class MidiOut {
   virtual const char *name() const = 0;
   // Send one channel-voice or system message. len is 1..3.
   virtual void send(const uint8_t *msg, uint8_t len) = 0;
-  // Service incoming data; call from the main loop.
+  // Service incoming data. Called from the sequencer task, so incoming clock
+  // is handled without waiting for the UI.
   virtual void poll() {}
+  // Called from poll() for each incoming realtime byte (F8 clock, FA start,
+  // FB continue, FC stop).
+  void setRealtimeHandler(void (*fn)(uint8_t)) { realtimeHandler_ = fn; }
   // True once after the host asked for a screenshot (SysEx command 02).
   virtual bool takeScreenshotRequest() { return false; }
   // Pending UI test command (SysEx 04 <mode> <track>), or false.
@@ -44,6 +48,9 @@ class MidiOut {
     send(m, 2);
   }
   void realtime(uint8_t status) { send(&status, 1); }  // 0xF8 clock, 0xFA start, 0xFC stop
+
+ protected:
+  void (*realtimeHandler_)(uint8_t) = nullptr;
 };
 
 // Class-compliant USB MIDI device over the S3's native USB (TinyUSB).
@@ -86,6 +93,6 @@ class NullMidiOut : public MidiOut {
 //   01  reboot into the ROM bootloader, so it can be flashed without BOOT
 //   02  screenshot: replies with one F0 7D 'C' 'Y' 'D' 03 <x lo> <x hi> <pixels> F7
 //       per screen column, each RGB565 pixel as 3 bytes of 7 bits (low first)
-//   04 <mode> <track>  select a UI mode (0 steps, 1 notes, 2 velocity, 3 track,
-//       4 info) and track, for automated screenshots
+//   04 <view> <track>  switch the UI (see ui::show) and track, for automated
+//       screenshots
 void enterBootloader();

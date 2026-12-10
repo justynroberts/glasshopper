@@ -96,6 +96,24 @@ void loadDefaultProject(Project &p) {
   set(t[8], 14, 100, 46);
 }
 
+namespace {
+struct Scale {
+  const char *name;
+  uint16_t mask;  // bit n = semitone n above the root
+};
+const Scale kScaleTable[kScales] = {
+    {"chromatic", 0xFFF}, {"major", 0xAB5},     {"minor", 0x5AD},     {"dorian", 0x6AD},
+    {"mixolydian", 0x6B5}, {"pent major", 0x295}, {"pent minor", 0x4A9}, {"blues", 0x4E9},
+};
+}  // namespace
+
+const char *scaleName(uint8_t scale) { return kScaleTable[scale % kScales].name; }
+
+bool inScale(int note, uint8_t root, uint8_t scale) {
+  if (note < 0 || note > 127) return false;
+  return kScaleTable[scale % kScales].mask & (1u << ((note - root + 120) % 12));
+}
+
 int rateTicks(uint8_t rate) {
   static const int kTicks[4] = {kTicksPer16th / 2, kTicksPer16th, kTicksPer16th * 2, kTicksPer16th * 4};
   return kTicks[rate & 3];
