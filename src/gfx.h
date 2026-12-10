@@ -1,0 +1,42 @@
+#pragma once
+#include <stdint.h>
+
+#include "icons.h"
+
+// Compositing layer on top of the PSRAM canvas: a pre-rendered colour-field
+// background, translucent "glass" panels, antialiased circles/rings/arcs and
+// tinted icon masks. All coordinates are landscape screen pixels (480x320).
+namespace gfx {
+
+struct RGB {
+  uint8_t r, g, b;
+};
+
+constexpr RGB kWhite{0xF2, 0xF2, 0xF4};
+constexpr RGB kInk{0x0B, 0x0B, 0x0E};  // text on bright fills
+constexpr RGB kGrey{0x9A, 0x9A, 0xA2};
+
+bool begin();                       // after display::begin()
+void renderBackground(RGB tint);    // slow (~tens of ms): call on track change only
+void beginFrame();                  // copy the background into the canvas
+
+// Frosted panel: background lightened, bright top edge, faint border.
+void glass(int x, int y, int w, int h, int radius, uint8_t fill = 22, uint8_t border = 44,
+           uint8_t highlight = 110);
+void fill(int x, int y, int w, int h, int radius, RGB c, uint8_t alpha = 255);
+
+void circle(float cx, float cy, float r, RGB c, uint8_t alpha = 255);
+void ring(float cx, float cy, float r, float thickness, RGB c, uint8_t alpha = 255);
+// Degrees clockwise from 12 o'clock; a0 may be negative.
+void arc(float cx, float cy, float r, float thickness, float a0, float a1, RGB c, uint8_t alpha = 255);
+
+void icon(const Icon &ic, int x, int y, RGB c, uint8_t alpha = 255);
+void iconCentered(const Icon &ic, int cx, int cy, RGB c, uint8_t alpha = 255);
+
+// U8g2 monospaced fonts; cw = glyph width for centring.
+void text(int x, int baseline, const char *s, RGB c, const uint8_t *font);
+void textCentered(int cx, int baseline, const char *s, RGB c, const uint8_t *font, int cw);
+
+RGB mix(RGB a, RGB b, uint8_t t);  // t=0 -> a, 255 -> b
+
+}  // namespace gfx

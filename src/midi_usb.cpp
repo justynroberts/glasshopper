@@ -12,14 +12,18 @@
 #endif
 
 static USBMIDI s_midi;
+// Serialises writers (sequencer task, screenshot) so a SysEx message is never
+// split by a note message: hosts treat that as a corrupted SysEx.
+static SemaphoreHandle_t s_lock = nullptr;
 
-static const uint8_t kBootloaderSysex[] = {0xF0, 0x7D, 'C', 'Y', 'D', 0x01, 0xF7};
+static const uint8_t kSysexHeader[] = {0xF0, 0x7D, 'C', 'Y', 'D'};
 
 void enterBootloader() { usb_persist_restart(RESTART_BOOTLOADER); }
 
 void UsbMidiOut::begin() {
   // Product/manufacturer names come from USB_PRODUCT / USB_MANUFACTURER in
   // platformio.ini.
+  s_lock = xSemaphoreCreateMutex();
   s_midi.begin();
   USB.begin();
 }
@@ -38,7 +42,10 @@ void UsbMidiOut::send(const uint8_t *msg, uint8_t len) {
   pkt.byte1 = status;
   pkt.byte2 = len > 1 ? msg[1] : 0;
   pkt.byte3 = len > 2 ? msg[2] : 0;
-  if (s_midi.writePacket(&pkt)) {
+  xSemaphoreTake(s_lock, portMAX_DELAY);
+  const bool ok = s_midi.writePacket(&pkt);
+  xSemaphoreGive(s_lock);
+  if (ok) {
     stats_.sent++;
   } else {
     stats_.dropped++;
@@ -53,11 +60,81 @@ void UsbMidiOut::onSysexByte(uint8_t b) {
     sysex_[sysexLen_++] = b;
   }
   if (b == 0xF7) {
-    if (sysexLen_ == sizeof(kBootloaderSysex) &&
-        memcmp(sysex_, kBootloaderSysex, sizeof(kBootloaderSysex)) == 0) {
-      enterBootloader();
+    if (sysexLen_ == sizeof(kSysexHeader) + 4 && memcmp(sysex_, kSysexHeader, sizeof(kSysexHeader)) == 0 &&
+        sysex_[sizeof(kSysexHeader)] == 0x04) {
+      uiMode_ = sysex_[sizeof(kSysexHeader) + 1];
+      uiTrack_ = sysex_[sizeof(kSysexHeader) + 2];
+      uiCmd_ = true;
+    }
+    if (sysexLen_ == sizeof(kSysexHeader) + 2 && memcmp(sysex_, kSysexHeader, sizeof(kSysexHeader)) == 0) {
+      const uint8_t cmd = sysex_[sizeof(kSysexHeader)];
+      if (cmd == 0x01) enterBootloader();
+      if (cmd == 0x02) screenshotRequested_ = true;
     }
     sysexLen_ = 0;
+  }
+}
+
+bool UsbMidiOut::takeScreenshotRequest() {
+  const bool r = screenshotRequested_;
+  screenshotRequested_ = false;
+  return r;
+}
+
+bool UsbMidiOut::takeUiCommand(uint8_t &mode, uint8_t &track) {
+  if (!uiCmd_) return false;
+  uiCmd_ = false;
+  mode = uiMode_;
+  track = uiTrack_;
+  return true;
+}
+
+// Blocking SysEx write: waits for room in the USB FIFO (debug path only).
+static bool writeSysex(const uint8_t *d, size_t n) {
+  size_t i = 0;
+  while (i < n) {
+    const size_t left = n - i;
+    midiEventPacket_t pkt{};
+    if (left > 3) {
+      pkt = {0x04, d[i], d[i + 1], d[i + 2]};
+      i += 3;
+    } else {
+      pkt.header = uint8_t(0x04 + left);  // 05/06/07: ends with 1/2/3 bytes
+      pkt.byte1 = d[i];
+      pkt.byte2 = left > 1 ? d[i + 1] : 0;
+      pkt.byte3 = left > 2 ? d[i + 2] : 0;
+      i += left;
+    }
+    uint32_t start = millis();
+    while (!s_midi.writePacket(&pkt)) {
+      if (!USB || millis() - start > 500) return false;
+      taskYIELD();
+    }
+  }
+  return true;
+}
+
+void UsbMidiOut::sendScreenshot(const uint16_t *fb, int w, int h) {
+  static uint8_t buf[8 + 320 * 3 + 1];
+  for (int x = 0; x < w; ++x) {
+    size_t n = 0;
+    memcpy(buf, kSysexHeader, sizeof(kSysexHeader));
+    n = sizeof(kSysexHeader);
+    buf[n++] = 0x03;
+    buf[n++] = x & 0x7F;
+    buf[n++] = (x >> 7) & 0x7F;
+    const uint16_t *col = fb + x * h;  // canvas layout: column x, y reversed
+    for (int y = 0; y < h && y < 320; ++y) {
+      const uint16_t p = col[h - 1 - y];
+      buf[n++] = p & 0x7F;
+      buf[n++] = (p >> 7) & 0x7F;
+      buf[n++] = (p >> 14) & 0x03;
+    }
+    buf[n++] = 0xF7;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    const bool ok = writeSysex(buf, n);
+    xSemaphoreGive(s_lock);
+    if (!ok) return;
   }
 }
 

@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 CYDSynth: firmware for a touch MIDI step sequencer (drum and lead patterns, 4 to 8 tracks) on a **Guition JC3248W535**. The board is an ESP32-S3 N16R8 with a 3.5" 320×480 AXS15231B QSPI panel and built-in touch, in a case, with a single USB-C port. MIDI goes out as a class-compliant USB MIDI device. Target synth: M-VAVE FM-1 (a USB MIDI device too, so it needs a host in between; it also has BLE MIDI and TRS MIDI in).
 
-Current state: bring-up firmware (display, touch, USB MIDI, eight note pads). The sequencer engine and UI are next.
+Current state: 16-track, 16-step sequencer with the full touch UI. Patterns persist in NVS and can be saved to and loaded from the TF card.
 
 ## Build / flash
 
@@ -14,6 +14,8 @@ Current state: bring-up firmware (display, touch, USB MIDI, eight note pads). Th
 pio run                                  # build (env jc3248w535)
 pio run -t upload                        # flash over USB MIDI, no buttons (see below)
 PLATFORMIO_BUILD_FLAGS=-DSELFTEST pio run -t upload   # sends C4 every second, for testing MIDI
+.venv/bin/python tools/screenshot.py out.png [view track]  # grab the screen over MIDI (view: 0 pads … 6 info)
+python3 tools/gen_icons.py <iconify solar icons.json> > src/icons.h   # after changing the icon list
 pio run -e diag -t upload --upload-port /dev/cu.usbmodemXXXX   # USB-Serial/JTAG build with Serial logs, no MIDI
 ```
 
@@ -33,8 +35,20 @@ The Homebrew `esptool` is broken (dead Python path). Use PlatformIO's bundled on
 - `src/display.*`: GFX Library for Arduino 1.6.5. `Arduino_ESP32QSPI` feeds `Arduino_AXS15231B` (the `type1` init table), behind a full-frame `Arduino_Canvas` in PSRAM. The AXS15231B doesn't handle partial updates reliably, so always draw into the canvas and push the whole frame with `display::flush()`.
 - `src/touch.*`: reads the AXS15231B's built-in touch with an 11-byte command (`B5 AB A5 5A 00 00 00 08 ...`) and an 8-byte report, then maps native portrait coordinates to the rotated screen. Rotation 1 (landscape) is confirmed on the hardware.
 - `src/midi_out.h`: the transport-agnostic `MidiOut` interface (`send`, `poll`, `stats`, plus helpers). The sequencer must only talk to this interface. `UsbMidiOut` (`midi_usb.cpp`) is the transport today; USB host, BLE and TRS can be added as further implementations. `NullMidiOut` (`midi_null.cpp`) logs to Serial in the `diag` build.
-- `src/main.cpp`: the UI and loop. It polls touch every 10 ms, redraws only when state changes (plus once a second for uptime), and calls `delay(1)` on every pass so other tasks on core 1 get to run.
+- `src/pattern.*`: the data model: 16 tracks × 16 steps. Every step carries its own note, and drum tracks keep all their step notes on `Track::note`. Each track has a channel, length (for polymeter), mute and a program (`kNoProgram` = none). The structure is shared between cores with byte-sized fields and no locks.
+- `src/sequencer.*`: an esp_timer at 96 PPQN wakes a task pinned to core 0, which is the only regular sender of MIDI: notes and scheduled note-offs, clock at 24 PPQN, Start/Stop, program changes (sent on Play and on request) and UI previews, which arrive through a queue. Swing delays every odd 16th by up to 12 ticks.
+- `src/storage.*`: the live pattern goes to NVS two seconds after the last edit. Bump `kFormat` when `Pattern` changes.
+- `src/sdcard.*`: the TF card on SPI3 (CS 10, MOSI 11, SCK 12, MISO 13; confirmed on hardware). Files are `/cydsynth/p01.cyd`…`p16.cyd`: the header `CYDS` + version + size, then the raw `Pattern`.
+- `src/gfx.*`: compositing on the canvas framebuffer: the backdrop, glass panels, antialiased circles/arcs and tinted icon masks. The canvas is at rotation 1, so screen (x, y) is `fb[x*320 + 319-y]`.
+- `src/icons.h`: generated Solar alpha masks. Don't edit by hand.
+- `src/ui.cpp`: the top bar and the views (pads, notes, velocity, track, files, tracks, info), with all touch handling. Redraws are full-frame, on change or on each playhead step.
+- `src/main.cpp`: setup, plus the loop on core 1: MIDI input, UI, NVS autosave and the SysEx test hooks.
+- The MIDI writes in `midi_usb.cpp` are serialised by a mutex, so the screenshot SysEx stream is never split by note messages. Hosts treat a split SysEx as corrupted.
+
+## SysEx commands (F0 7D 'C' 'Y' 'D' <cmd> … F7)
+
+`01` reboots to the bootloader, `02` sends a screenshot (one message per column), and `04 <view> <track>` switches the UI, for automated screenshots. Details are in `src/midi_out.h`.
 
 ## UI rules
 
-Follow `DESIGN.md` (flat Obsidian Depth palette, Spleen font, teal = active, pink = playhead and touch marker). The Info button with the FintonLabs credit must stay reachable from every screen.
+Follow `DESIGN.md` (glass instrument: per-track colour, Solar icons, Spleen type). After any UI change, capture every view with `tools/screenshot.py` and look at them before calling it done. The info tab with the FintonLabs credit and the Solar CC BY credit must stay reachable from every screen.

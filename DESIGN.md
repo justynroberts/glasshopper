@@ -1,12 +1,14 @@
 # Design
 
-Flat and solid, like a piece of hardware. It is deliberately not glass: the last projects in `~/work` (jsm-migrate, klaxon, grandpaknows) all went glass.
+**Direction (since 2026-12-10): glass instrument.** The owner asked for a Teenage Engineering and Apple feel, Solar icons and a glass look. That request overrides the flat, no-glass look this project started with, and the default `uncodixfy` no-glass and no-gradient rules. What still applies: no eyebrow labels, no decorative copy, and no motion except state changes.
 
-- **Palette:** Obsidian Depth. Background `#0f0f0f`, surfaces `#1a1a1a`, 1px borders `#333333`, text `#f5f5f5`, secondary text `#9a9a9a`.
-- **Accent:** teal `#00d4aa` marks active things only (a held pad, an active step, a ready connection). Pink `#ff6b9d` is reserved for the playhead and the touch marker.
-- **Type:** Spleen, a monospaced bitmap font from U8g2 (`u8g2_font_spleen8x16_mr`). One family throughout.
-- **Shape:** 6px corners on pads and buttons, 8px on the one dialog. No shadows and no gradients. Elements are told apart by fill and border.
-- **Layout:** 480×320 landscape. A 40px top bar (name, uptime, USB state, info button), then the working area. Pads fill the full width along the bottom, so they are easy to reach with a thumb.
-- **Recognisable idea:** a pad lights up solid teal while you hold it. Lit cells are the only colour on the screen, so the pattern you are playing is the picture.
-- **Motion:** none. The screen redraws on state changes and once a second for the uptime counter.
-- **Identity:** the "i" button at the top right opens a dialog with "Made by FintonLabs" and fintonlabs.com, plus Update mode (reboot into the bootloader).
+- **Backdrop:** two soft colour fields on near-black (`#09090C`), drawn once into PSRAM. The top-left field is the selected track's colour; the bottom-right one is a hue-rotated companion. Ordered dithering stops RGB565 banding. The backdrop is redrawn only when the selected track changes.
+- **Glass:** panels lighten the backdrop through them (white at about 9%), with a bright 1px top edge and a faint border. There's no real blur: the backdrop has no detail to blur, so a lighter tint reads as frosted glass. Corner radius is 14px on keys and pads, 9px on narrow columns and 20px on circles and the dialog. Edges are antialiased.
+- **Colour:** each of the 16 tracks has its own hue, spaced 22.5° apart from 18° (orange) round the wheel, at saturation 0.78. The selected track's colour fills the active tab, the track chip, lit pads, notes and slider bars. Text on those fills is ink `#0B0B0E`. Otherwise text is `#F2F2F4`, with grey `#9A9AA2` for secondary text. Red `#FF3B30` means mute, clear or replace; green `#2ED47A` means the SD card is OK.
+- **Knobs:** the track page has four OP-1-style dials in blue, green, white and orange (channel, program, note, length). Each is a 270° arc with the value in the middle.
+- **Type:** Spleen bitmap mono throughout. 16×32 numerals for BPM, 12×24 for slot numbers, 8×16 for names and values, 6×12 and 5×8 for labels. Labels are lowercase.
+- **Icons:** Solar (480 Design, CC BY 4.0), rasterised to alpha masks by `tools/gen_icons.py` and tinted when drawn. The credit is in the info dialog.
+- **Layout:** a 48px top bar (play, BPM, track chip, five view tabs, info) above one full-screen view: 4×4 step pads, a 16×12 notes grid, 16 velocity sliders, the track page, the SD files page, or the 4×4 track grid.
+- **Recognisable idea:** the whole instrument takes on the colour of the track you're editing: backdrop, tabs, pads and notes.
+- **Motion:** none. The screen redraws on state changes and on each step of the playhead.
+- **Identity:** the info tab opens a glass dialog with "Made by FintonLabs", fintonlabs.com, the Solar credit, MIDI stats and Update mode.

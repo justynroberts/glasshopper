@@ -13,6 +13,12 @@ class MidiOut {
   virtual void send(const uint8_t *msg, uint8_t len) = 0;
   // Service incoming data; call from the main loop.
   virtual void poll() {}
+  // True once after the host asked for a screenshot (SysEx command 02).
+  virtual bool takeScreenshotRequest() { return false; }
+  // Pending UI test command (SysEx 04 <mode> <track>), or false.
+  virtual bool takeUiCommand(uint8_t &mode, uint8_t &track) { return false; }
+  // Stream the landscape screen as SysEx, one message per column.
+  virtual void sendScreenshot(const uint16_t *fb, int w, int h) {}
 
   struct Stats {
     uint32_t sent;
@@ -33,6 +39,10 @@ class MidiOut {
     const uint8_t m[3] = {uint8_t(0xB0 | ((ch - 1) & 0x0F)), uint8_t(cc & 0x7F), uint8_t(val & 0x7F)};
     send(m, 3);
   }
+  void programChange(uint8_t ch, uint8_t program) {
+    const uint8_t m[2] = {uint8_t(0xC0 | ((ch - 1) & 0x0F)), uint8_t(program & 0x7F)};
+    send(m, 2);
+  }
   void realtime(uint8_t status) { send(&status, 1); }  // 0xF8 clock, 0xFA start, 0xFC stop
 };
 
@@ -45,9 +55,15 @@ class UsbMidiOut : public MidiOut {
   void send(const uint8_t *msg, uint8_t len) override;
   void poll() override;
   Stats stats() const override { return stats_; }
+  bool takeScreenshotRequest() override;
+  bool takeUiCommand(uint8_t &mode, uint8_t &track) override;
+  void sendScreenshot(const uint16_t *fb, int w, int h) override;
 
  private:
   Stats stats_{0, 0};
+  volatile bool screenshotRequested_ = false;
+  volatile bool uiCmd_ = false;
+  volatile uint8_t uiMode_ = 0, uiTrack_ = 0;
   uint8_t sysex_[16];
   uint8_t sysexLen_ = 0;
   void onSysexByte(uint8_t b);
@@ -66,6 +82,10 @@ class NullMidiOut : public MidiOut {
   Stats stats_{0, 0};
 };
 
-// SysEx that makes the firmware reboot into the ROM bootloader, so it can be
-// flashed without the BOOT button: F0 7D 'C' 'Y' 'D' 01 F7 (0x7D = non-commercial ID).
+// Host commands, SysEx F0 7D 'C' 'Y' 'D' <cmd> F7 (0x7D = non-commercial ID):
+//   01  reboot into the ROM bootloader, so it can be flashed without BOOT
+//   02  screenshot: replies with one F0 7D 'C' 'Y' 'D' 03 <x lo> <x hi> <pixels> F7
+//       per screen column, each RGB565 pixel as 3 bytes of 7 bits (low first)
+//   04 <mode> <track>  select a UI mode (0 steps, 1 notes, 2 velocity, 3 track,
+//       4 info) and track, for automated screenshots
 void enterBootloader();
