@@ -33,7 +33,12 @@ uint32_t s_tick = 0;  // engine ticks since the current pattern started
 // External clock: each incoming F8 is worth kPpqn/24 engine ticks.
 volatile uint32_t s_extTicks = 0;      // ticks owed by received clocks
 volatile int64_t s_lastClockUs = 0;
-volatile uint32_t s_clockUs = 20833;   // smoothed clock interval (120 BPM)
+volatile uint32_t s_clockUs = 20833;   // clock interval averaged over a beat (120 BPM)
+// Arrival times of the last 25 clocks. USB delivers clock in bursts, so the
+// tempo is measured across a whole beat (24 clocks), not clock to clock.
+int64_t s_clockTimes[25];
+int s_clockCount = 0;  // valid entries, up to 25
+int s_clockHead = 0;
 
 bool external() { return s_proj->clockExt; }
 bool clockOut() { return !s_proj->clockExt && !s_proj->clockOutOff; }
@@ -147,10 +152,15 @@ void onRealtime(uint8_t b) {
   switch (b) {
     case 0xF8: {
       const int64_t now = esp_timer_get_time();
-      const int64_t dt = now - s_lastClockUs;
+      if (now - s_lastClockUs > 250000) s_clockCount = 0;  // a gap: start measuring again
       s_lastClockUs = now;
-      if (dt > 2000 && dt < 125000) {  // 20..1250 BPM: ignore gaps after a pause
-        s_clockUs = (s_clockUs * 7 + uint32_t(dt)) / 8;
+      s_clockTimes[s_clockHead] = now;
+      s_clockHead = (s_clockHead + 1) % 25;
+      if (s_clockCount < 25) s_clockCount++;
+      if (s_clockCount >= 7) {  // oldest kept clock to this one
+        const int span = s_clockCount - 1;
+        const int64_t oldest = s_clockTimes[(s_clockHead + 25 - s_clockCount) % 25];
+        s_clockUs = uint32_t((now - oldest) / span);
         s_tickUs = s_clockUs / (kPpqn / 24);  // note lengths follow the incoming tempo
       }
       if (s_playing) s_extTicks += kPpqn / 24;
@@ -251,7 +261,7 @@ void stop() { s_stopReq = true; }
 bool playing() { return s_playing || s_startReq; }
 
 uint16_t externalBpm() {
-  if (esp_timer_get_time() - s_lastClockUs > 500000) return 0;  // no clock coming in
+  if (esp_timer_get_time() - s_lastClockUs > 500000 || s_clockCount < 7) return 0;  // no clock coming in
   return uint16_t((60000000ULL + s_clockUs * 12) / (uint64_t(s_clockUs) * 24));
 }
 
