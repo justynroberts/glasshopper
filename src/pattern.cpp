@@ -21,7 +21,7 @@ void clearPattern(const Project &p, PatternData &d) {
     ts.length = kPageSteps;  // one bar of 1/16
     ts.rate = 1;
     for (Step &s : ts.steps) {
-      s.on = 0;
+      s.flags = 0;
       s.note = p.cfg[t].note;
       s.vel = 100;
       s.gate = defaultGate(p.cfg[t].type);
@@ -32,7 +32,7 @@ void clearPattern(const Project &p, PatternData &d) {
 bool patternEmpty(const PatternData &d) {
   for (const TrackSeq &ts : d.tracks) {
     for (const Step &s : ts.steps) {
-      if (s.on) return false;
+      if (stepOn(s)) return false;
     }
   }
   return true;
@@ -49,7 +49,7 @@ uint32_t patternTicks(const PatternData &d) {
 
 static void set(TrackSeq &t, int step, uint8_t vel, uint8_t note = 0) {
   Step &s = t.steps[step];
-  s.on = 1;
+  setStepOn(s, true);
   s.vel = vel;
   if (note) s.note = note;
 }

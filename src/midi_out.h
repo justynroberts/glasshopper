@@ -21,6 +21,10 @@ class MidiOut {
   virtual bool takeScreenshotRequest() { return false; }
   // Pending UI test command (SysEx 04 <mode> <track>), or false.
   virtual bool takeUiCommand(uint8_t &mode, uint8_t &track) { return false; }
+  // True once after the host asked for the MIDI-in report (SysEx 05).
+  virtual bool takeDebugRequest() { return false; }
+  // Send printable ASCII as F0 7D 'C' 'Y' 'D' 06 <text> F7.
+  virtual void sendText(const char *text) {}
   // Stream the landscape screen as SysEx, one message per column.
   virtual void sendScreenshot(const uint16_t *fb, int w, int h) {}
 
@@ -65,8 +69,13 @@ class UsbMidiOut : public MidiOut {
   bool takeScreenshotRequest() override;
   bool takeUiCommand(uint8_t &mode, uint8_t &track) override;
   void sendScreenshot(const uint16_t *fb, int w, int h) override;
+  bool takeDebugRequest() override;
+  void sendText(const char *text) override;
+  uint32_t cinCount[16] = {};      // incoming packets by code index number
+  uint32_t realtimeCount[8] = {};  // incoming F8..FF bytes, any packet type
 
  private:
+  volatile bool debugRequested_ = false;
   Stats stats_{0, 0};
   volatile bool screenshotRequested_ = false;
   volatile bool uiCmd_ = false;
@@ -93,6 +102,7 @@ class NullMidiOut : public MidiOut {
 //   01  reboot into the ROM bootloader, so it can be flashed without BOOT
 //   02  screenshot: replies with one F0 7D 'C' 'Y' 'D' 03 <x lo> <x hi> <pixels> F7
 //       per screen column, each RGB565 pixel as 3 bytes of 7 bits (low first)
+//   05  MIDI-in report: replies F0 7D 'C' 'Y' 'D' 06 <ASCII text> F7
 //   04 <view> <track>  switch the UI (see ui::show) and track, for automated
 //       screenshots
 void enterBootloader();

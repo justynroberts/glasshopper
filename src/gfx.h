@@ -17,6 +17,10 @@ constexpr RGB kInk{0x0B, 0x0B, 0x0E};  // text on bright fills
 constexpr RGB kGrey{0x9A, 0x9A, 0xA2};
 
 bool begin();                       // after display::begin()
+// 0 = glass (blurred backdrop, soft corners), 1 = flat (matte panels, small
+// corners, dot grid). Call renderBackground() after changing it.
+void setTheme(uint8_t theme);
+uint8_t theme();
 void renderBackground(RGB tint);    // slow (~tens of ms): call on track change only
 void beginFrame();                  // copy the background into the canvas
 

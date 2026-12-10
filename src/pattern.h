@@ -21,11 +21,22 @@ constexpr uint8_t kNoProgram = 0xFF;
 enum class TrackType : uint8_t { Drum = 0, Lead = 1 };
 
 struct Step {
-  uint8_t on;
+  // bit 0 on; bits 1-2 repeats - 1 (ratchet, 1..4 hits); bits 3-5 chance
+  // level (0 = always .. 7 = 1 in 8). Older saves stored 0/1 here, which
+  // reads as on/off with one hit, always.
+  uint8_t flags;
   uint8_t note;  // every step carries its note; drum tracks keep them all on TrackConfig::note
   uint8_t vel;   // 1..127
   uint8_t gate;  // length in 1/16-step ticks (24 = a whole step); scaled by the rate
 };
+
+inline bool stepOn(const Step &s) { return s.flags & 1; }
+inline void setStepOn(Step &s, bool on) { s.flags = on ? (s.flags | 1) : (s.flags & ~1); }
+inline int stepRepeats(const Step &s) { return ((s.flags >> 1) & 3) + 1; }
+inline void setStepRepeats(Step &s, int n) { s.flags = (s.flags & ~0x06) | (((n - 1) & 3) << 1); }
+inline int stepChance(const Step &s) { return (s.flags >> 3) & 7; }  // 0 = 100%
+inline void setStepChance(Step &s, int c) { s.flags = (s.flags & ~0x38) | ((c & 7) << 3); }
+inline int chancePercent(int level) { return 100 - level * 25 / 2; }  // 100, 88 .. 13
 
 // Sound settings, shared by every pattern.
 struct TrackConfig {
@@ -62,7 +73,8 @@ struct Project {
   uint8_t scale;        // index into the scale table; 0 = chromatic (no key)
   uint8_t clockExt;     // 1 = follow incoming MIDI clock and Start/Stop
   uint8_t clockOutOff;  // 1 = don't send clock and Start/Stop
-  uint8_t reserved[28];
+  uint8_t theme;        // 0 = glass, 1 = flat (TE-style)
+  uint8_t reserved[27];
 };
 
 // Smallest saved project still accepted: the layout before keyRoot.

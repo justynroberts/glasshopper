@@ -45,6 +45,18 @@ void loop() {
   if (s_out.takeUiCommand(mode, track)) {
     ui::show(mode, track);
   }
+#ifndef MIDI_NULL
+  if (s_out.takeDebugRequest()) {
+    char text[400];
+    int n = snprintf(text, sizeof(text), "cin");
+    for (int i = 0; i < 16; ++i) n += snprintf(text + n, sizeof(text) - n, " %lu", (unsigned long)s_out.cinCount[i]);
+    n += snprintf(text + n, sizeof(text) - n, " | rt");
+    for (int i = 0; i < 8; ++i) n += snprintf(text + n, sizeof(text) - n, " %lu", (unsigned long)s_out.realtimeCount[i]);
+    n += snprintf(text + n, sizeof(text) - n, " | ");
+    seq::clockDebug(text + n, sizeof(text) - n);
+    s_out.sendText(text);
+  }
+#endif
   if (s_out.takeScreenshotRequest()) {
     s_out.sendScreenshot(display::gfx()->getFramebuffer(), board::SCREEN_W, board::SCREEN_H);
   }

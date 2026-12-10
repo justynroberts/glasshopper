@@ -70,6 +70,7 @@ void UsbMidiOut::onSysexByte(uint8_t b) {
       const uint8_t cmd = sysex_[sizeof(kSysexHeader)];
       if (cmd == 0x01) enterBootloader();
       if (cmd == 0x02) screenshotRequested_ = true;
+      if (cmd == 0x05) debugRequested_ = true;
     }
     sysexLen_ = 0;
   }
@@ -138,10 +139,32 @@ void UsbMidiOut::sendScreenshot(const uint16_t *fb, int w, int h) {
   }
 }
 
+bool UsbMidiOut::takeDebugRequest() {
+  const bool r = debugRequested_;
+  debugRequested_ = false;
+  return r;
+}
+
+void UsbMidiOut::sendText(const char *text) {
+  static uint8_t buf[512];
+  size_t n = sizeof(kSysexHeader);
+  memcpy(buf, kSysexHeader, n);
+  buf[n++] = 0x06;
+  for (const char *c = text; *c && n < sizeof(buf) - 1; ++c) buf[n++] = uint8_t(*c) & 0x7F;
+  buf[n++] = 0xF7;
+  xSemaphoreTake(s_lock, portMAX_DELAY);
+  writeSysex(buf, n);
+  xSemaphoreGive(s_lock);
+}
+
 void UsbMidiOut::poll() {
   midiEventPacket_t pkt;
   while (s_midi.readPacket(&pkt)) {
     const uint8_t cin = pkt.header & 0x0F;
+    cinCount[cin]++;
+    for (uint8_t b : {pkt.byte1, pkt.byte2, pkt.byte3}) {
+      if (b >= 0xF8) realtimeCount[b - 0xF8]++;
+    }
     if (cin == 0x0F && pkt.byte1 >= 0xF8) {  // single-byte realtime: clock, start, stop
       if (realtimeHandler_) realtimeHandler_(pkt.byte1);
       continue;

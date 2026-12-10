@@ -19,6 +19,8 @@ bool playing();
 void setBpm(uint16_t bpm);  // also stored in the project by the caller; ignored on external clock
 // Tempo of the incoming MIDI clock, or 0 when none is arriving.
 uint16_t externalBpm();
+// Debug: clocks handled, and the last few clock-to-clock gaps in microseconds.
+void clockDebug(char *out, int len);
 
 // Current step of a track in the playing pattern, or -1 when stopped.
 int8_t position(int track);

@@ -51,6 +51,14 @@ ICONS = [
     ("dup", "documents-linear", 22),
     ("copy", "copy-linear", 22),
     ("paste", "clipboard-check-linear", 22),
+    ("tools", "stars-linear", 22),
+    ("undo", "undo-left-linear", 22),
+    ("left", "alt-arrow-left-linear", 22),
+    ("right", "alt-arrow-right-linear", 22),
+    ("random", "shuffle-linear", 22),
+    ("double", "double-alt-arrow-right-linear", 22),
+    ("euclid", "pie-chart-2-linear", 22),
+    ("theme", "palette-linear", 22),
 ]
 
 

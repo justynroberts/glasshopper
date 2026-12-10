@@ -1,6 +1,7 @@
 #include "sequencer.h"
 
 #include <Arduino.h>
+#include <algorithm>
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
@@ -39,6 +40,7 @@ volatile uint32_t s_clockUs = 20833;   // clock interval averaged over a beat (1
 int64_t s_clockTimes[25];
 int s_clockCount = 0;  // valid entries, up to 25
 int s_clockHead = 0;
+volatile uint32_t s_clocksSeen = 0;
 
 bool external() { return s_proj->clockExt; }
 bool clockOut() { return !s_proj->clockExt && !s_proj->clockOutOff; }
@@ -97,6 +99,14 @@ void trigger(uint8_t ch, uint8_t note, uint8_t vel, int64_t lenUs) {
   *slot = {true, ch, note, now + lenUs};
 }
 
+// Ratchets: the remaining hits of a step, spread evenly across it.
+struct Ratchet {
+  uint8_t left, ch, note, vel;
+  uint32_t interval, next;  // engine ticks
+  int64_t lenUs;
+};
+Ratchet s_ratchet[kTracks];
+
 void playStep(int t, uint32_t n) {
   const TrackConfig &cfg = s_proj->cfg[t];
   const TrackSeq &tr = s_proj->patterns[s_cur].tracks[t];
@@ -105,9 +115,20 @@ void playStep(int t, uint32_t n) {
   s_pos[t] = pos;
   s_stepCounter++;
   const Step &st = tr.steps[pos];
-  if (!st.on || cfg.muted) return;
+  s_ratchet[t].left = 0;
+  if (!stepOn(st) || cfg.muted) return;
+  const int chance = stepChance(st);
+  if (chance && int(esp_random() % 100) >= chancePercent(chance)) return;
   // Gate scales with the step length (gate is stored in 1/16-step ticks).
-  const int64_t gateTicks = int64_t(st.gate) * rateTicks(tr.rate) / kTicksPer16th;
+  const uint32_t stepTicks = rateTicks(tr.rate);
+  int64_t gateTicks = int64_t(st.gate) * stepTicks / kTicksPer16th;
+  const int hits = stepRepeats(st);
+  if (hits > 1) {
+    const uint32_t interval = stepTicks / hits;
+    gateTicks = std::min<int64_t>(gateTicks, interval * 3 / 4);  // keep the hits separate
+    if (gateTicks < 1) gateTicks = 1;
+    s_ratchet[t] = {uint8_t(hits - 1), cfg.channel, st.note, st.vel, interval, s_tick + interval, gateTicks * s_tickUs};
+  }
   trigger(cfg.channel, st.note, st.vel, gateTicks * s_tickUs);
 }
 
@@ -122,6 +143,7 @@ void patternEnd() {
     s_next = -1;
   }
   s_tick = 0;
+  for (Ratchet &r : s_ratchet) r.left = 0;
 }
 
 void onTick() {
@@ -140,6 +162,12 @@ void onTick() {
     const uint32_t phase = s_tick % stepTicks;
     const uint32_t swingTicks = (uint32_t(swing) - 50) * (2 * stepTicks) / 100;
     if (phase == ((n & 1) ? swingTicks : 0)) playStep(t, n);
+    Ratchet &r = s_ratchet[t];
+    if (r.left && s_tick == r.next) {
+      trigger(r.ch, r.note, r.vel, r.lenUs);
+      r.left--;
+      r.next += r.interval;
+    }
   }
   s_tick++;
 }
@@ -151,6 +179,7 @@ void onRealtime(uint8_t b) {
   if (!external()) return;
   switch (b) {
     case 0xF8: {
+      s_clocksSeen++;
       const int64_t now = esp_timer_get_time();
       if (now - s_lastClockUs > 250000) s_clockCount = 0;  // a gap: start measuring again
       s_lastClockUs = now;
@@ -183,6 +212,7 @@ void task(void *) {
       releaseAll();
       s_tick = 0;
       s_next = -1;
+      for (Ratchet &r : s_ratchet) r.left = 0;
       if (s_proj->songMode && s_proj->chainLen > 0) {
         s_chainPos = s_startChain % s_proj->chainLen;
         s_cur = s_proj->chain[s_chainPos] % kPatterns;
@@ -259,6 +289,15 @@ void play(int pattern, int chainPos) {
 }
 void stop() { s_stopReq = true; }
 bool playing() { return s_playing || s_startReq; }
+
+void clockDebug(char *out, int len) {
+  int n = snprintf(out, len, "clocks %lu count %d clockUs %lu gaps", (unsigned long)s_clocksSeen, s_clockCount,
+                   (unsigned long)s_clockUs);
+  for (int k = 1; k < 16 && k < s_clockCount && n < len - 8; ++k) {
+    const int64_t a = s_clockTimes[(s_clockHead + 25 - k) % 25], b = s_clockTimes[(s_clockHead + 25 - k - 1) % 25];
+    n += snprintf(out + n, len - n, " %ld", long(a - b));
+  }
+}
 
 uint16_t externalBpm() {
   if (esp_timer_get_time() - s_lastClockUs > 500000 || s_clockCount < 7) return 0;  // no clock coming in

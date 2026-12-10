@@ -14,7 +14,7 @@ Current state: 16 tracks × 16 patterns, up to 64 steps per track with a per-tra
 pio run                                  # build (env jc3248w535)
 pio run -t upload                        # flash over USB MIDI, no buttons (see below)
 PLATFORMIO_BUILD_FLAGS=-DSELFTEST pio run -t upload   # sends C4 every second, for testing MIDI
-.venv/bin/python tools/screenshot.py out.png [view track]  # grab the screen over MIDI (view: 0 pads … 7 setup, 8 key)
+.venv/bin/python tools/screenshot.py out.png [view track]  # grab the screen over MIDI (view: 0 pads, 1 notes, 2 velocity, 3 track, 4 song, 5 files, 6 tracks, 7 setup, 8 key, 9 step, 10 tools; add 64 to track for the flat theme, 32 for glass)
 python3 tools/gen_icons.py <iconify solar icons.json> > src/icons.h   # after changing the icon list
 pio run -e diag -t upload --upload-port /dev/cu.usbmodemXXXX   # USB-Serial/JTAG build with Serial logs, no MIDI
 ```
@@ -50,5 +50,9 @@ The Homebrew `esptool` is broken (dead Python path). Use PlatformIO's bundled on
 `01` reboots to the bootloader, `02` sends a screenshot (one message per column), and `04 <view> <track>` switches the UI, for automated screenshots. Details are in `src/midi_out.h`.
 
 ## UI rules
+
+- Touch targets: at least about 55×50 px. Knob rows answer anywhere in their column; strips of small cells are display-only. Hold (450 ms) opens detail editors, and the hold shows a filling bar.
+- Big edits (clear, paste, random, euclid, shift, double) call `snapshot()` first so **undo** can restore them, and confirm with a `toast()`.
+- `Step::flags` packs on, repeats and chance; use the helpers in `pattern.h`, never the raw byte.
 
 Follow `DESIGN.md` (glass instrument: per-track colour, Solar icons, Spleen type). After any UI change, capture every view with `tools/screenshot.py` and look at them before calling it done. The info tab with the FintonLabs credit and the Solar CC BY credit must stay reachable from every screen.

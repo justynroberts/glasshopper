@@ -12,3 +12,8 @@
 - **Recognisable idea:** the whole instrument takes on the colour of the track you're editing: backdrop, tabs, pads and notes.
 - **Motion:** none. The screen redraws on state changes and on each step of the playhead.
 - **Identity:** the info tab opens a glass dialog with "Made by FintonLabs", fintonlabs.com, the Solar credit, MIDI stats and Update mode.
+
+## Themes (0.9)
+
+- **Glass** (default): blurred ring backdrop, frosted panels, 16 track hues, green highlight (#30D158).
+- **Flat** (setup > theme): matte near-black (#121213) with a 16 px dot grid, solid panels with a 1 px edge, corners capped at 4 px, eight solid track colours (orange, blue, green, yellow, red, violet, cyan, pink), white highlight with ink text. Inspired by hardware-instrument screens; no blur, glow or gradients.
