@@ -66,6 +66,14 @@ void UsbMidiOut::onSysexByte(uint8_t b) {
       uiTrack_ = sysex_[sizeof(kSysexHeader) + 2];
       uiCmd_ = true;
     }
+    if (sysexLen_ == sizeof(kSysexHeader) + 7 && memcmp(sysex_, kSysexHeader, sizeof(kSysexHeader)) == 0 &&
+        sysex_[sizeof(kSysexHeader)] == 0x07) {
+      const uint8_t *d = sysex_ + sizeof(kSysexHeader) + 1;
+      touchX_ = int16_t(d[0] | (d[1] << 7));
+      touchY_ = int16_t(d[2] | (d[3] << 7));
+      touchDown_ = d[4];
+      touch_ = true;
+    }
     if (sysexLen_ == sizeof(kSysexHeader) + 2 && memcmp(sysex_, kSysexHeader, sizeof(kSysexHeader)) == 0) {
       const uint8_t cmd = sysex_[sizeof(kSysexHeader)];
       if (cmd == 0x01) enterBootloader();
@@ -137,6 +145,15 @@ void UsbMidiOut::sendScreenshot(const uint16_t *fb, int w, int h) {
     xSemaphoreGive(s_lock);
     if (!ok) return;
   }
+}
+
+bool UsbMidiOut::takeTouch(int16_t &x, int16_t &y, bool &down) {
+  if (!touch_) return false;
+  touch_ = false;
+  x = touchX_;
+  y = touchY_;
+  down = touchDown_;
+  return true;
 }
 
 bool UsbMidiOut::takeDebugRequest() {

@@ -47,7 +47,7 @@ The Homebrew `esptool` is broken (dead Python path). Use PlatformIO's bundled on
 
 ## SysEx commands (F0 7D 'C' 'Y' 'D' <cmd> … F7)
 
-`01` reboots to the bootloader, `02` sends a screenshot (one message per column), and `04 <view> <track>` switches the UI, for automated screenshots. Details are in `src/midi_out.h`.
+`01` reboots to the bootloader, `02` sends a screenshot (one message per column), `04 <view> <track>` switches the UI, `05` replies with a MIDI-in report (`tools/midi_report.py`), and `07 <x lo> <x hi> <y lo> <y hi> <down>` injects a touch (`tools/touch.py X Y`). With 04 and 07 together, a script can drive the UI and listen for the MIDI it sends. Details are in `src/midi_out.h`.
 
 ## UI rules
 

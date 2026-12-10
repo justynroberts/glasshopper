@@ -185,6 +185,8 @@ int s_eucHits = 4, s_eucRot = 0;
 PatternData s_undo;  // one level: the pattern before the last big edit
 int s_undoPat = -1;
 char s_toast[32] = "";
+touch::Point s_injectPoint{};
+bool s_injected = false, s_injectRelease = false;
 uint32_t s_toastAt = 0;
 constexpr uint32_t kToastMs = 1300, kHoldMs = 450;
 
@@ -1029,7 +1031,7 @@ void padTouched(int k, bool first) {
     if (s.vel == 0) s.vel = 100;
     if (s.gate == 0) s.gate = defaultGate(c.type);
     if (s.note == 0) s.note = c.note;
-    if (stepOn(s) && first && !seq::playing()) seq::preview(c.channel, s.note, s.vel);
+    if (stepOn(s)) seq::preview(c.channel, s.note, s.vel);  // every pad turned on sounds, playing or not
     changed();
   }
   s_press.last = i;
@@ -1057,7 +1059,7 @@ void gridTouched(int x, int y, bool first) {
       s.note = n;
       if (s.vel == 0) s.vel = 100;
       if (s.gate == 0) s.gate = defaultGate(c.type);
-      if (!seq::playing()) seq::preview(c.channel, n, s.vel);
+      seq::preview(c.channel, n, s.vel);
       changed();
     }
   } else if (stepOn(s) && s.note == n) {
@@ -1152,7 +1154,7 @@ void stepPress(const touch::Point &p) {
     return;
   }
   s_page = s_stepIdx / kPageSteps;
-  if (stepOn(editStep()) && !seq::playing()) seq::preview(cfg().channel, editStep().note, editStep().vel);
+  if (stepOn(editStep())) seq::preview(cfg().channel, editStep().note, editStep().vel);
   s_dirty = true;
 }
 
@@ -1714,14 +1716,29 @@ void show(uint8_t view, uint8_t track) {
   draw();
 }
 
+void injectTouch(int16_t x, int16_t y, bool down) {
+  s_injectPoint = {};
+  s_injectPoint.down = down;
+  s_injectPoint.x = x;
+  s_injectPoint.y = y;
+  s_injected = down;
+  if (!down) s_injectRelease = true;
+}
+
 void update() {
   static uint32_t lastPoll = 0;
   static bool wasDown = false;
   const uint32_t now = millis();
 
+  if (s_injectRelease) {  // deliver an injected release once, even between polls
+    s_injectRelease = false;
+    if (s_press.active) endPress();
+    wasDown = false;
+  }
   if (now - lastPoll >= 10) {
     lastPoll = now;
-    const touch::Point p = touch::read();
+    touch::Point p = touch::read();
+    if (s_injected) p = s_injectPoint;  // test hook: a touch from SysEx 07
     if (p.down && !wasDown) beginPress(p);
     else if (p.down && s_press.active) movePress(p);
     else if (!p.down && wasDown && s_press.active) endPress();

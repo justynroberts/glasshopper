@@ -42,6 +42,9 @@ void setup() {
 void loop() {
   ui::update();  // MIDI input is polled by the sequencer task
   uint8_t mode, track;
+  int16_t tx, ty;
+  bool tdown;
+  if (s_out.takeTouch(tx, ty, tdown)) ui::injectTouch(tx, ty, tdown);
   if (s_out.takeUiCommand(mode, track)) {
     ui::show(mode, track);
   }
