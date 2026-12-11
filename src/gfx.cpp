@@ -172,59 +172,107 @@ static void renderSolid() {
   memcpy(s_blur, s_bg, W * H * 2);
 }
 
+// The glass backdrop's shape, the same for every track: the two colour fields,
+// the rings, and the rings as seen through frosted glass. Worked out once (it
+// takes a while), so changing track only has to tint it.
+struct Shape {
+  uint8_t field1, field2, ring, soft;
+};
+static Shape *s_shape = nullptr;
+constexpr float kField1 = 0.34f, kField2 = 0.16f, kRing = 26.f;  // full strength of each map
+
+static bool buildShape() {
+  Shape *shape = static_cast<Shape *>(heap_caps_malloc(W * H * sizeof(Shape), MALLOC_CAP_SPIRAM));
+  uint8_t *a = static_cast<uint8_t *>(heap_caps_malloc(W * H, MALLOC_CAP_SPIRAM));
+  uint8_t *b = static_cast<uint8_t *>(heap_caps_malloc(W * H, MALLOC_CAP_SPIRAM));
+  if (!shape || !a || !b) {
+    heap_caps_free(shape);
+    heap_caps_free(a);
+    heap_caps_free(b);
+    return false;
+  }
+  const float x1 = 60, y1 = 10, r1 = 330, x2 = 470, y2 = 330, r2 = 300;
+  const float rx = -60, ry = -80, ringGap = 38.f;
+  // Rings: thin soft lines, fading out with distance; by quarter pixels from the centre.
+  static uint8_t ringAt[720 * 4];
+  for (int i = 0; i < 720 * 4; ++i) {
+    const float dr = i / 4.f;
+    float ring = 0.5f + 0.5f * cosf(dr * (6.2831853f / ringGap));
+    ring *= ring;
+    ring *= ring;
+    ringAt[i] = uint8_t(ring * ring * (1.f - dr / 720.f) * 255.f + 0.5f);
+  }
+  for (int x = 0; x < W; ++x) {
+    for (int k = 0; k < H; ++k) {
+      const int y = H - 1 - k;
+      const float d1 = ((x - x1) * (x - x1) + (y - y1) * (y - y1)) / (r1 * r1);
+      const float d2 = ((x - x2) * (x - x2) + (y - y2) * (y - y2)) / (r2 * r2);
+      const int dr = int(sqrtf((x - rx) * (x - rx) + (y - ry) * (y - ry)) * 4.f);
+      Shape &p = shape[x * H + k];
+      p.field1 = d1 < 1 ? uint8_t((1 - d1) * (1 - d1) * 255.f + 0.5f) : 0;
+      p.field2 = d2 < 1 ? uint8_t((1 - d2) * (1 - d2) * 255.f + 0.5f) : 0;
+      p.ring = a[x * H + k] = dr < 720 * 4 ? ringAt[dr] : 0;
+    }
+  }
+  // Two box-blur passes per axis approximate a Gaussian of about 10 px.
+  for (int pass = 0; pass < 2; ++pass) {
+    for (int x = 0; x < W; ++x) blurLine(a + x * H, b + x * H, H, 1, 7);
+    for (int j = 0; j < H; ++j) blurLine(b + j, a + j, W, H, 7);
+  }
+  for (int i = 0; i < W * H; ++i) shape[i].soft = a[i];
+  heap_caps_free(a);
+  heap_caps_free(b);
+  s_shape = shape;
+  return true;
+}
+
 void renderBackground(RGB tint) {
   if (s_theme != 0) {
     renderSolid();
     return;
   }
+  if (!s_shape && !buildShape()) return;
   static const uint8_t kBayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
+  // Every value a map can hold, in this track's colours. Red and blue share one
+  // word and green has its own, in 1/64 steps, so a pixel is a few additions.
   const float base[3] = {9, 9, 12};
   const float c1[3] = {float(tint.r), float(tint.g), float(tint.b)};
   const float c2[3] = {float(tint.g) * 0.6f + 30, float(tint.b) * 0.6f + 20, float(tint.r) * 0.6f + 60};
-  const float x1 = 60, y1 = 10, r1 = 330, k1 = 0.34f;
-  const float x2 = 470, y2 = 330, r2 = 300, k2 = 0.16f;
-  const float rx = -60, ry = -80, ringGap = 38.f;
-
-  // Planar 8-bit channels for the blur pass (3 x 150 KB in PSRAM).
-  uint8_t *ch[3];
-  for (auto &c : ch) c = static_cast<uint8_t *>(heap_caps_malloc(W * H, MALLOC_CAP_SPIRAM));
-
+  static uint32_t rb[3][256];
+  static uint16_t gr[3][256];
+  for (int v = 0; v < 256; ++v) {
+    const float f1 = v * kField1 / 255, f2 = v * kField2 / 255, ring = v * kRing / 255;
+    uint32_t c[3][3];
+    for (int i = 0; i < 3; ++i) {
+      c[0][i] = uint32_t((base[i] + c1[i] * f1) * 64);
+      c[1][i] = uint32_t(c2[i] * f2 * 64);
+      c[2][i] = uint32_t(ring * (0.55f + 0.45f * c1[i] / 255.f) * 64);
+    }
+    for (int m = 0; m < 3; ++m) {
+      rb[m][v] = c[m][0] << 16 | c[m][2];
+      gr[m][v] = uint16_t(c[m][1]);
+    }
+  }
+  auto pack = [](uint32_t r, uint32_t g, uint32_t b) {  // from 1/64 steps
+    r = min<uint32_t>(r >> 6, 255), g = min<uint32_t>(g >> 6, 255), b = min<uint32_t>(b >> 6, 255);
+    return uint16_t((r >> 3) << 11 | (g >> 2) << 5 | b >> 3);
+  };
   for (int x = 0; x < W; ++x) {
-    for (int y = 0; y < H; ++y) {
-      const float d1 = ((x - x1) * (x - x1) + (y - y1) * (y - y1)) / (r1 * r1);
-      const float d2 = ((x - x2) * (x - x2) + (y - y2) * (y - y2)) / (r2 * r2);
-      const float f1 = d1 < 1 ? (1 - d1) * (1 - d1) * k1 : 0;
-      const float f2 = d2 < 1 ? (1 - d2) * (1 - d2) * k2 : 0;
-      // Rings: thin soft lines, fading out with distance.
-      const float dr = sqrtf((x - rx) * (x - rx) + (y - ry) * (y - ry));
-      float ring = 0.5f + 0.5f * cosf(dr * (6.2831853f / ringGap));
-      ring = ring * ring;
-      ring = ring * ring;
-      ring = ring * ring * 26.f * fmaxf(0.f, 1.f - dr / 720.f);
-      // Dots every 20 px.
-      const bool dot = (x % 20 == 10 || x % 20 == 11) && (y % 20 == 10 || y % 20 == 11);
-      const float dither = (kBayer[y & 3][x & 3] - 7.5f) * 0.55f;
-      const int idx = x * H + (H - 1 - y);
-      for (int i = 0; i < 3; ++i) {
-        float c = base[i] + c1[i] * f1 + c2[i] * f2 + ring * (0.55f + 0.45f * c1[i] / 255.f) + (dot ? 16.f : 0.f) +
-                  dither;
-        ch[i][idx] = uint8_t(c < 0 ? 0 : (c > 255 ? 255 : c));
-      }
+    const Shape *in = s_shape + x * H;
+    uint16_t *bg = s_bg + x * H, *blur = s_blur + x * H;
+    const bool dotColumn = x % 20 == 10 || x % 20 == 11;
+    for (int k = 0; k < H; ++k) {
+      const int y = H - 1 - k;
+      const Shape p = in[k];
+      const uint32_t frb = rb[0][p.field1] + rb[1][p.field2], fg = gr[0][p.field1] + gr[1][p.field2];
+      const uint32_t srb = frb + rb[2][p.soft], sg = fg + gr[2][p.soft];
+      blur[k] = pack(srb >> 16, sg, srb & 0xFFFF);
+      // The dots, and a dither that hides RGB565 banding (the base colour keeps this above zero).
+      const int add = (dotColumn && (y % 20 == 10 || y % 20 == 11) ? 16 * 64 : 0) + (2 * kBayer[y & 3][x & 3] - 15) * 18;
+      const uint32_t drb = frb + rb[2][p.ring];
+      bg[k] = pack((drb >> 16) + add, fg + gr[2][p.ring] + add, (drb & 0xFFFF) + add);
     }
   }
-  for (int i = 0; i < W * H; ++i) s_bg[i] = to565({ch[0][i], ch[1][i], ch[2][i]});
-
-  // Two box-blur passes per axis approximate a Gaussian of about 10 px.
-  uint8_t *tmp = static_cast<uint8_t *>(heap_caps_malloc(W * H, MALLOC_CAP_SPIRAM));
-  for (int i = 0; i < 3; ++i) {
-    for (int pass = 0; pass < 2; ++pass) {
-      for (int x = 0; x < W; ++x) blurLine(ch[i] + x * H, tmp + x * H, H, 1, 7);  // along y (contiguous)
-      for (int j = 0; j < H; ++j) blurLine(tmp + j, ch[i] + j, W, H, 7);          // along x
-    }
-  }
-  for (int i = 0; i < W * H; ++i) s_blur[i] = to565({ch[0][i], ch[1][i], ch[2][i]});
-  heap_caps_free(tmp);
-  for (auto &c : ch) heap_caps_free(c);
 }
 
 void beginFrame(const uint16_t *from) {

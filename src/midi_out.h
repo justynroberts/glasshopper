@@ -86,6 +86,7 @@ class UsbMidiOut : public MidiOut {
   bool takeTouch(InjectedTouch &out) override;
   bool takeFreeze(uint8_t &percent) override;
   void sendText(const char *text) override;
+  uint32_t debugAt = 0;            // when the last report request arrived
   uint32_t cinCount[16] = {};      // incoming packets by code index number
   uint32_t realtimeCount[8] = {};  // incoming F8..FF bytes, any packet type
 

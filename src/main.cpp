@@ -1,6 +1,6 @@
 // MIT License - Copyright (c) fintonlabs.com
 //
-// CYDSynth: touch MIDI step sequencer for the JC3248W535.
+// Glasshopper: touch MIDI step sequencer for the JC3248W535.
 // Core 0 runs the sequencer task (all MIDI output); core 1 runs this loop
 // (touch, drawing, MIDI input for the bootloader SysEx, pattern saving).
 
@@ -8,6 +8,7 @@
 
 #include "board.h"
 #include "display.h"
+#include "midi_ble.h"
 #include "midi_out.h"
 #include "pattern.h"
 #include "sequencer.h"
@@ -18,7 +19,27 @@
 #ifdef MIDI_NULL
 static NullMidiOut s_out;
 #else
-static UsbMidiOut s_out;
+// Everything the sequencer plays goes to USB and to the Bluetooth instrument.
+class UsbAndBleOut : public UsbMidiOut {
+ public:
+  void send(const uint8_t *msg, uint8_t len) override {
+    UsbMidiOut::send(msg, len);
+    ble::send(msg, len);
+  }
+  void poll() override {
+    UsbMidiOut::poll();
+    uint8_t m[3];
+    while (ble::receive(m)) {
+      const uint8_t kind = m[0] & 0xF0;
+      if (m[0] >= 0xF8) {
+        if (realtimeHandler_) realtimeHandler_(m[0]);
+      } else if ((kind == 0x80 || kind == 0x90) && noteHandler_) {
+        noteHandler_((m[0] & 0x0F) + 1, m[1], kind == 0x90 ? m[2] : 0);
+      }
+    }
+  }
+};
+static UsbAndBleOut s_out;
 #endif
 
 
@@ -38,9 +59,13 @@ void setup() {
   touch::begin();
   seq::begin(&s_out, s_project);
   ui::begin(s_project, &s_out);
+  ble::begin();
 }
 
+static uint32_t s_uiMax = 0, s_saveMax = 0;  // longest stalls of the main loop since the last report, ms
+
 void loop() {
+  const uint32_t t0 = millis();
   ui::update();  // MIDI input is polled by the sequencer task
   uint8_t mode, track;
   uint8_t percent;
@@ -60,6 +85,9 @@ void loop() {
     n += snprintf(text + n, sizeof(text) - n, " | draw %lu ms (copy %lu bar %lu draw %lu push %lu us) cpu %lu | ",
                   (unsigned long)ui::drawMs(), (unsigned long)ui::drawPhase(0), (unsigned long)ui::drawPhase(1),
                   (unsigned long)ui::drawPhase(2), (unsigned long)display::pushUs(), (unsigned long)getCpuFrequencyMhz());
+    n += snprintf(text + n, sizeof(text) - n, "req %lu served %lu | stall ui %lu save %lu ms | ble %d sent %lu dropped %lu heap %lu | ", (unsigned long)s_out.debugAt, (unsigned long)millis(), (unsigned long)s_uiMax, (unsigned long)s_saveMax, int(ble::state()),
+                  (unsigned long)ble::sent(), (unsigned long)ble::dropped(), (unsigned long)ESP.getFreeHeap());
+    s_uiMax = s_saveMax = 0;
     n += touch::debug(text + n, sizeof(text) - n);
     if (n < int(sizeof(text)) - 80) seq::clockDebug(text + n, sizeof(text) - n);
     s_out.sendText(text);
@@ -68,6 +96,11 @@ void loop() {
   if (s_out.takeScreenshotRequest()) {
     s_out.sendScreenshot(display::shown(), board::SCREEN_W, board::SCREEN_H);
   }
+  const uint32_t t1 = millis();
   storage::service(*s_project, seq::playing());
+  const uint32_t t2 = millis();
+  s_uiMax = max(s_uiMax, t1 - t0);
+  s_saveMax = max(s_saveMax, t2 - t1);
+  ble::service(seq::playing());
   delay(1);  // let lower-priority tasks on this core run
 }

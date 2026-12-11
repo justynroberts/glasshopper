@@ -8,6 +8,7 @@
 #include "display.h"
 #include "gfx.h"
 #include "icons.h"
+#include "midi_ble.h"
 #include "sdcard.h"
 #include "sequencer.h"
 #include "storage.h"
@@ -70,7 +71,7 @@ const Rect kMenu{324, 4, 152, 50};
 constexpr int kBodyY = 60;
 constexpr int kBodyH = 256;
 
-enum View : uint8_t { V_PADS, V_NOTES, V_VEL, V_TRACK, V_SONG, V_FILES, V_TRACKS, V_INFO, V_KEY, V_STEP, V_TOOLS, V_VALUE, V_AUTO, V_MENU, V_NAME };
+enum View : uint8_t { V_PADS, V_NOTES, V_VEL, V_TRACK, V_SONG, V_FILES, V_TRACKS, V_INFO, V_KEY, V_STEP, V_TOOLS, V_VALUE, V_AUTO, V_MENU, V_NAME, V_BLE };
 
 // The wheel: twelve places, like a clock. It opens from the menu key; an item
 // answers anywhere in its slice, out to the edge of the screen.
@@ -148,12 +149,16 @@ Rect actRect(int i) { return {int16_t(6 + i * 59), int16_t(kChainY + kChainH + 1
 enum Act : uint8_t { A_MODE, A_ADD, A_REMOVE, A_DUP, A_COPY, A_PASTE, A_CLEAR, A_UNDO };
 constexpr int kActs = 8;
 
+// Bluetooth: found instruments on the left, the side column on the right.
+Rect bleRect(int i) { return {6, int16_t(kBodyY + i * 66), 340, 58}; }
+
 const Rect kDialog{20, 12, 440, 296};
 const Rect kClockIn{32, 132, 98, 72};
 const Rect kClockOut{138, 132, 98, 72};
 const Rect kTheme{244, 132, 98, 72};
 const Rect kMotion{350, 132, 98, 72};
 const Rect kDialogUpdate{32, 244, 140, 52};
+const Rect kDialogBle{180, 244, 152, 52};
 const Rect kDialogClose{340, 244, 108, 52};
 
 enum Field : uint8_t {
@@ -312,6 +317,7 @@ void applyTheme();
 void undo();
 void startField(Field f);
 void previewStep(int i);
+void openView(View v);
 TrackConfig &cfg() { return P->cfg[s_sel]; }
 
 bool motion() { return !P->motionOff; }
@@ -381,7 +387,7 @@ int8_t playPos(int track) { return seq::currentPattern() == s_pat ? seq::positio
 // The page behind any panel, editor or overlay: where "back" should lead.
 View pageBehind(View v) {
   if (v == V_VALUE) v = s_valReturn;
-  if (v == V_STEP || v == V_TRACKS || v == V_INFO || v == V_NAME) v = s_returnView;
+  if (v == V_STEP || v == V_TRACKS || v == V_INFO || v == V_NAME || v == V_BLE) v = s_returnView;
   if (v == V_AUTO) v = V_VEL;
   return v;
 }
@@ -401,7 +407,7 @@ int menuFor(View v) {
     case V_TRACKS: case V_NAME: return M_TRACKS;
     case V_SONG: return M_SONG;
     case V_FILES: return M_FILES;
-    case V_INFO: return M_SETUP;
+    case V_INFO: case V_BLE: return M_SETUP;
     default: return kMenuNone;
   }
 }
@@ -1394,7 +1400,7 @@ void drawInfo() {
   gfx::glass(kDialog.x, kDialog.y, kDialog.w, kDialog.h, 20, 34, 60, 140);
   gfx::iconCentered(kIcon_info, kDialog.x + 28, kDialog.y + 30, gfx::kWhite);
   char line[48];
-  snprintf(line, sizeof(line), "CYDSynth %s", kVersion);
+  snprintf(line, sizeof(line), "Glasshopper %s", kVersion);
   gfx::text(kDialog.x + 48, kDialog.y + 35, line, gfx::kWhite, kFontMid);
   gfx::text(kDialog.x + 20, kDialog.y + 60, "Made by FintonLabs", gfx::kWhite, kFontMid);
   gfx::text(kDialog.x + 20, kDialog.y + 77, "fintonlabs.com", gfx::kGrey, kFontSmall);
@@ -1427,9 +1433,77 @@ void drawInfo() {
 
   gfx::fill(kDialogClose.x, kDialogClose.y, kDialogClose.w, kDialogClose.h, 14, gfx::kWhite, 235);
   gfx::textCentered(kDialogClose.cx(), kDialogClose.cy() + 5, "close", gfx::kInk, kFontMid, 8);
+  const bool bt = ble::state() == ble::State::Connected;
+  if (bt) gfx::fill(kDialogBle.x, kDialogBle.y, kDialogBle.w, kDialogBle.h, 14, kHi, 235);
+  else gfx::glass(kDialogBle.x, kDialogBle.y, kDialogBle.w, kDialogBle.h, 14);
+  gfx::textCentered(kDialogBle.cx(), kDialogBle.cy() + 5, "bluetooth", bt ? gfx::kInk : gfx::kWhite, kFontMid, 8);
   gfx::glass(kDialogUpdate.x, kDialogUpdate.y, kDialogUpdate.w, kDialogUpdate.h, 14);
   gfx::icon(kIcon_upload, kDialogUpdate.x + 12, kDialogUpdate.cy() - 9, gfx::kGrey);
   gfx::text(kDialogUpdate.x + 38, kDialogUpdate.cy() + 5, "update", gfx::kWhite, kFontMid);
+}
+
+void drawBle() {
+  const ble::State st = ble::state();
+  const char *current = ble::currentName();
+  const int n = ble::deviceCount();
+  bool listed = false;
+  for (int i = 0; i < ble::kMaxDevices; ++i) {
+    const Rect r = bleRect(i);
+    // The remembered instrument takes a row of its own when the search didn't see it.
+    const bool extra = i == n && !listed && current[0];
+    if (i >= n && !extra) {
+      gfx::fill(r.x, r.y, r.w, r.h, 14, gfx::kWhite, 8);
+      if (i == 0 && st != ble::State::Off) {
+        gfx::text(r.x + 14, r.cy() + 5, st == ble::State::Scanning ? "searching..." : "nothing found yet",
+                  gfx::kGrey, kFontMid);
+      }
+      continue;
+    }
+    const char *name = extra ? current : ble::deviceName(i);
+    const bool mine = !strcmp(name, current);
+    listed |= mine;
+    const bool lit = mine && st == ble::State::Connected;
+    if (lit) gfx::fill(r.x, r.y, r.w, r.h, 14, kHi, 235);
+    else gfx::glass(r.x, r.y, r.w, r.h, 14, 34);
+    gfx::text(r.x + 14, r.y + 26, name, lit ? gfx::kInk : gfx::kWhite, kFontMid);
+    const char *what = !mine ? "tap to connect"
+                       : lit ? "connected, tap to forget"
+                       : st == ble::State::Connecting ? "connecting..."
+                       : st == ble::State::Off ? "remembered" : "not answering, tap to forget";
+    gfx::text(r.x + 14, r.y + 46, what, lit ? gfx::kInk : gfx::kGrey, kFontSmall);
+  }
+  const bool on = ble::on();
+  auto side = [](int i, const char *label, bool lit, RGB color, bool enabled) {
+    const Rect r = sideRect(i);
+    if (lit) gfx::fill(r.x, r.y, r.w, r.h, 14, color, 235);
+    else gfx::glass(r.x, r.y, r.w, r.h, 14);
+    gfx::textCentered(r.cx(), r.cy() + 5, label, lit ? gfx::kInk : (enabled ? gfx::kWhite : gfx::kGrey), kFontMid, 8);
+  };
+  side(0, on ? "radio on" : "radio off", on, kHi, true);
+  side(1, st == ble::State::Scanning ? "searching" : "search", false, gfx::kWhite, on);
+  side(3, "done", true, gfx::kWhite, true);
+}
+
+void blePress(const touch::Point &p) {
+  s_dirty = true;
+  if (sideRect(0).hit(p.x, p.y, 3)) {
+    ble::setOn(!ble::on());
+    if (ble::on()) ble::scan();
+    return;
+  }
+  if (sideRect(1).hit(p.x, p.y, 3)) {
+    if (ble::on()) ble::scan();
+    return;
+  }
+  if (sideRect(3).hit(p.x, p.y, 3)) return openView(V_INFO);
+  if (!ble::on()) return;
+  const char *current = ble::currentName();
+  const int n = ble::deviceCount();
+  for (int i = 0; i < ble::kMaxDevices; ++i) {
+    if (!bleRect(i).hit(p.x, p.y, 3)) continue;
+    if (i < n && strcmp(ble::deviceName(i), current)) ble::connect(i);
+    else if (current[0] && (i < n || i == n)) ble::forget();
+  }
 }
 
 void render() {
@@ -1459,6 +1533,7 @@ void render() {
       case V_FILES: drawFiles(); break;
       case V_TRACKS: drawTracks(); break;
       case V_NAME: drawName(); break;
+      case V_BLE: drawBle(); break;
       case V_VALUE: drawValue(); break;
       case V_AUTO: drawAutoSetup(); break;
       default: break;
@@ -2189,6 +2264,10 @@ void beginPress(const touch::Point &p) {
       changed();
       return;
     }
+    if (kDialogBle.hit(p.x, p.y, 4)) {
+      openView(V_BLE);
+      return;
+    }
     if (kDialogUpdate.hit(p.x, p.y, 4)) {
       gfx::beginFrame();
       gfx::glass(60, 120, 360, 80, 20);
@@ -2343,6 +2422,9 @@ void beginPress(const touch::Point &p) {
       break;
     case V_NAME:
       namePress(p);
+      break;
+    case V_BLE:
+      blePress(p);
       break;
     case V_FILES:
       for (int i = 0; i < sdcard::kSlots; ++i) {
@@ -2631,7 +2713,7 @@ void show(uint8_t view, uint8_t track) {
   }
   selectTrack(track);
   if (view == V_VALUE) openValue(F_BPM);
-  else if (view <= V_TOOLS || view == V_AUTO || view == V_NAME) openView(View(view));
+  else if (view <= V_TOOLS || view == V_AUTO || view == V_NAME || view == V_BLE) openView(View(view));
   else if (view == V_MENU) {
     s_menuFrom = V_PADS;
     openView(V_MENU);
@@ -2706,6 +2788,12 @@ void update() {
   if (seq::recorded() != lastRecorded) {
     lastRecorded = seq::recorded();
     changed();
+  }
+  static uint32_t bleChanges = 0;
+  if (ble::changes() != bleChanges) {
+    bleChanges = ble::changes();
+    if (ble::state() == ble::State::Connected) toast("bluetooth connected");
+    if (s_view == V_BLE || s_view == V_INFO) s_dirty = true;
   }
   static bool wasUnsaved = false, wasRec = false;
   if (storage::unsaved() != wasUnsaved || seq::recording() != wasRec) {

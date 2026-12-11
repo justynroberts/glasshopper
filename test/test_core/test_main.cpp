@@ -6,6 +6,7 @@
 
 #include <initializer_list>
 
+#include "ble_midi_codec.h"
 #include "codec.h"
 #include "pattern.h"
 
@@ -137,6 +138,49 @@ void test_scales() {
   TEST_ASSERT_EQUAL_STRING("C4", buf);
 }
 
+static int s_n;
+static uint8_t s_msgs[16][3];
+static void collect(const uint8_t *m, uint8_t len) {
+  memset(s_msgs[s_n], 0, 3);
+  memcpy(s_msgs[s_n++], m, len);
+}
+
+void test_ble_midi_packets() {
+  ble_midi::Packer pk(60);
+  const uint8_t on[3] = {0x91, 60, 100}, clock[1] = {0xF8}, pgm[2] = {0xC2, 5};
+  TEST_ASSERT_TRUE(pk.add(on, 3, 1000));
+  TEST_ASSERT_TRUE(pk.add(clock, 1, 1001));
+  TEST_ASSERT_TRUE(pk.add(pgm, 2, 1002));
+  TEST_ASSERT_EQUAL_HEX8(0x80 | (1000 >> 7), pk.data()[0]);
+  TEST_ASSERT_EQUAL_HEX8(0x80 | (1000 & 127), pk.data()[1]);
+  TEST_ASSERT_FALSE(pk.add(on, 3, 1024));  // the header would differ
+  s_n = 0;
+  ble_midi::parse(pk.data(), pk.size(), collect);
+  TEST_ASSERT_EQUAL(3, s_n);
+  TEST_ASSERT_EQUAL_MEMORY(on, s_msgs[0], 3);
+  TEST_ASSERT_EQUAL_HEX8(0xF8, s_msgs[1][0]);
+  TEST_ASSERT_EQUAL_MEMORY(pgm, s_msgs[2], 2);
+
+  // Running status, with and without a timestamp, then a cut-off message.
+  const uint8_t running[] = {0x80, 0x81, 0x90, 60, 1, 62, 2, 0x82, 64, 3, 0x83, 0x90, 65};
+  s_n = 0;
+  ble_midi::parse(running, sizeof(running), collect);
+  TEST_ASSERT_EQUAL(3, s_n);
+  TEST_ASSERT_EQUAL(64, s_msgs[2][1]);
+  // SysEx is skipped, the note after it is not.
+  const uint8_t sysex[] = {0x80, 0x81, 0xF0, 1, 2, 3, 0x82, 0xF7, 0x83, 0x80, 60, 0};
+  s_n = 0;
+  ble_midi::parse(sysex, sizeof(sysex), collect);
+  TEST_ASSERT_EQUAL(1, s_n);
+  TEST_ASSERT_EQUAL_HEX8(0x80, s_msgs[0][0]);
+  for (int i = 0; i < 100000; ++i) {  // noise must never read out of bounds or overflow
+    uint8_t junk[24];
+    for (auto &b : junk) b = uint8_t(rand());
+    s_n = 0;
+    ble_midi::parse(junk, rand() % 25, [](const uint8_t *, uint8_t len) { TEST_ASSERT_LESS_OR_EQUAL(3, len); });
+  }
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_codec_round_trips);
@@ -148,5 +192,6 @@ int main() {
   RUN_TEST(test_automation_values);
   RUN_TEST(test_patterns);
   RUN_TEST(test_scales);
+  RUN_TEST(test_ble_midi_packets);
   return UNITY_END();
 }

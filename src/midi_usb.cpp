@@ -85,7 +85,10 @@ void UsbMidiOut::onSysexByte(uint8_t b) {
       const uint8_t cmd = sysex_[sizeof(kSysexHeader)];
       if (cmd == 0x01) enterBootloader();
       if (cmd == 0x02) screenshotRequested_ = true;
-      if (cmd == 0x05) debugRequested_ = true;
+      if (cmd == 0x05) {
+        debugRequested_ = true;
+        debugAt = millis();
+      }
     }
     sysexLen_ = 0;
   }

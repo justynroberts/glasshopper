@@ -40,3 +40,9 @@ The owner asked for animation. Everything that moves marks an event, lasts under
 - **Wheel:** twelve circles spiral out of the hub over the page, dimmed to a quarter. The item under the finger swells.
 - **Playing:** a lit pad flashes towards white and swells as it sounds; the stop key swells on each beat.
 - **Toasts:** rise from the bottom edge and drop away.
+
+## Added in 0.13
+
+- **Record:** holding play turns the play key solid red with "rec". Red also means mute and "sure?"; yellow means solo; orange marks unsaved edits.
+- **Tracks page:** cells are 47 px tall to fit a row of four modes (select, mute, solo, rename), so several tracks can be muted or soloed with single taps.
+- **Rename:** ten keys across, 45 × 48 px, the one page below the usual 55 × 50 minimum.
