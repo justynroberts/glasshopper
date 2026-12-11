@@ -57,18 +57,27 @@
   const theme = () => root.dataset.theme;
 
   // The new picture opens in a circle from where you tapped, as on the device.
+  let latest = 0;
   async function paint(x = 240, y = 160) {
+    const mine = ++latest;
     const img = new Image(480, 320);
     img.className = "pixels";
     img.alt = `${TEXT[page][0]} page, ${theme()} theme`;
     img.src = src(theme(), page);
     try { await img.decode(); } catch { /* shown anyway, with its alt text */ }
+    if (mine !== latest) return; // a newer tap has already moved on
     const old = [...screen.querySelectorAll("img")];
     old.at(-1).after(img);
     const done = () => old.forEach((o) => o.remove());
     if (calm.matches) return done();
     const at = `${(x / 480) * 100}% ${(y / 320) * 100}%`;
     img.animate([{ clipPath: `circle(4% at ${at})` }, { clipPath: `circle(125% at ${at})` }], { duration: 280, easing: "cubic-bezier(.2,.7,.3,1)" }).finished.then(done, done);
+  }
+
+  // Fetch a theme's screens ahead of the taps.
+  const ready = {};
+  function preload(name) {
+    ready[name] ??= Object.keys(TEXT).map((view) => Object.assign(new Image(), { src: src(name, view) }));
   }
 
   function spots(refocus) {
@@ -114,6 +123,7 @@
     document.querySelectorAll("[data-pick]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.pick === name));
     document.querySelectorAll("img[data-view]").forEach((i) => (i.src = src(name, i.dataset.view)));
     paint(x, y);
+    preload(name);
   }
 
   document.querySelectorAll("[name=theme]").forEach((r) => r.addEventListener("change", () => setTheme(r.value)));
