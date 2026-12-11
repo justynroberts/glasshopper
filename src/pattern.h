@@ -14,12 +14,13 @@ constexpr int kPatterns = 16;
 constexpr int kSteps = 64;  // per track per pattern: four pages of 16
 constexpr int kPageSteps = 16;
 constexpr int kChainMax = 64;
+constexpr int kVoices = 4;  // notes per step on a chord track
 constexpr int kLanes = 2;  // automation lanes per track
 constexpr int kPpqn = 96;                 // engine resolution
 constexpr int kTicksPer16th = kPpqn / 4;  // 24
 constexpr uint8_t kNoProgram = 0xFF;
 
-enum class TrackType : uint8_t { Drum = 0, Lead = 1 };
+enum class TrackType : uint8_t { Drum = 0, Lead = 1, Chord = 2 };  // Chord: up to kVoices notes per step
 
 struct Step {
   // bit 0 on; bits 1-2 repeats - 1 (ratchet, 1..4 hits); bits 3-5 chance
@@ -66,6 +67,12 @@ struct PatternAuto {
   uint8_t v[kTracks][kLanes][kSteps];
 };
 
+// The extra notes of chord steps, stored as note + 1 so that 0 means none.
+// Step::note is always the first note; there are no gaps between the extras.
+struct PatternChords {
+  uint8_t v[kTracks][kSteps][kVoices - 1];
+};
+
 struct Project {
   uint16_t bpm;      // 40..240
   uint8_t swing;     // 50..75 (%), delays every second step
@@ -85,6 +92,7 @@ struct Project {
   uint8_t reserved[26];
   uint8_t autoCc[kTracks][kLanes];  // bits 0-6 CC number (0 = the lane's default), bit 7 = stepped, not smooth
   PatternAuto autos[kPatterns];
+  PatternChords chords[kPatterns];
 };
 
 // Smallest saved project still accepted: the layout before keyRoot.
@@ -93,6 +101,13 @@ constexpr uint32_t kProjectMinSize = 66325;
 void loadDefaultProject(Project &p);
 void clearPattern(Project &p, int pattern);  // no steps or automation, notes on each track's root
 bool patternEmpty(const Project &p, int pattern);
+
+// Notes of a step: 0 when it is off, more than one only on chord tracks.
+int stepNotes(const Project &p, int pattern, int track, int step, uint8_t out[kVoices]);
+bool hasNote(const Project &p, int pattern, int track, int step, int note);
+void addNote(Project &p, int pattern, int track, int step, uint8_t note);     // a full chord replaces its last note
+void removeNote(Project &p, int pattern, int track, int step, uint8_t note);  // the last one turns the step off
+void transposeStep(Project &p, int pattern, int track, int step, int note);   // move the first note here, the rest along
 
 int laneCc(const Project &p, int track, int lane);  // 74 cutoff and 71 resonance unless changed
 inline bool laneSmooth(const Project &p, int track, int lane) { return !(p.autoCc[track][lane] & 0x80); }

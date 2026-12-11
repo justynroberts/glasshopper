@@ -6,23 +6,28 @@
 #include <SPI.h>
 
 #include "board.h"
+#include "project_file.h"
 
 namespace sdcard {
 namespace {
 
-// File layout: "CYDS", format version, Project size (LE32), then the Project.
-constexpr uint8_t kMagic[4] = {'C', 'Y', 'D', 'S'};
-constexpr uint8_t kVersion = 4;
-
 SPIClass s_spi(HSPI);
 bool s_mounted = false;
 uint16_t s_used = 0;
+
+// The card is used by the UI and by the autosave task.
+SemaphoreHandle_t s_mutex = xSemaphoreCreateRecursiveMutex();
+struct Lock {
+  Lock() { xSemaphoreTakeRecursive(s_mutex, portMAX_DELAY); }
+  ~Lock() { xSemaphoreGiveRecursive(s_mutex); }
+};
 
 void path(int slot, char *out, size_t len) { snprintf(out, len, "/cydsynth/p%02d.cyd", slot + 1); }
 
 }  // namespace
 
 bool refresh() {
+  Lock lock;
   if (s_mounted && SD.cardType() == CARD_NONE) {
     SD.end();
     s_mounted = false;
@@ -46,38 +51,52 @@ bool refresh() {
 bool mounted() { return s_mounted; }
 bool slotUsed(int slot) { return s_used & (1u << slot); }
 
+static bool writeFile(const char *name, const Project &p, uint32_t revision) {
+  File f = SD.open(name, FILE_WRITE);
+  if (!f) return false;
+  const bool ok = project_file::write(f, p, revision);
+  f.close();
+  return ok;
+}
+
 bool save(int slot, const Project &p) {
+  Lock lock;
   if (!s_mounted) return false;
   char name[24];
   path(slot, name, sizeof(name));
-  File f = SD.open(name, FILE_WRITE);
-  if (!f) return false;
-  const uint32_t size = sizeof(Project);
-  bool ok = f.write(kMagic, 4) == 4 && f.write(kVersion) == 1 &&
-            f.write(reinterpret_cast<const uint8_t *>(&size), 4) == 4 &&
-            f.write(reinterpret_cast<const uint8_t *>(&p), size) == size;
-  f.close();
+  const bool ok = writeFile(name, p, 0);
   if (ok) s_used |= (1u << slot);
   return ok;
 }
 
 bool load(int slot, Project &p) {
+  Lock lock;
   if (!s_mounted) return false;
   char name[24];
   path(slot, name, sizeof(name));
   File f = SD.open(name, FILE_READ);
   if (!f) return false;
-  uint8_t magic[4];
-  uint8_t version = 0;
-  uint32_t size = 0;
-  Project *tmp = static_cast<Project *>(ps_calloc(1, sizeof(Project)));  // PSRAM scratch copy, zeroed
-  if (!tmp) {
-    f.close();
-    return false;
-  }
-  bool ok = f.read(magic, 4) == 4 && memcmp(magic, kMagic, 4) == 0 && f.read(&version, 1) == 1 &&
-            version == kVersion && f.read(reinterpret_cast<uint8_t *>(&size), 4) == 4 &&
-            size >= kProjectMinSize && size <= sizeof(Project) && f.read(reinterpret_cast<uint8_t *>(tmp), size) == size;
+  const bool ok = project_file::read(f, p);
+  f.close();
+  return ok;
+}
+
+bool saveAuto(int which, const Project &p, uint32_t revision) {
+  Lock lock;
+  return s_mounted && writeFile(which ? "/cydsynth/auto1.cyd" : "/cydsynth/auto0.cyd", p, revision);
+}
+
+bool loadAuto(int which, Project &p, uint32_t newerThan, uint32_t *revision) {
+  Lock lock;
+  if (!s_mounted) return false;
+  const char *name = which ? "/cydsynth/auto1.cyd" : "/cydsynth/auto0.cyd";
+  if (!SD.exists(name)) return false;
+  File f = SD.open(name, FILE_READ);
+  if (!f) return false;
+  Project *tmp = static_cast<Project *>(ps_malloc(sizeof(Project)));
+  uint32_t device = 0;
+  const bool ok = tmp && project_file::read(f, *tmp, revision, &device) && device == project_file::deviceId() &&
+                  *revision > newerThan;
   f.close();
   if (ok) memcpy(&p, tmp, sizeof(Project));
   free(tmp);

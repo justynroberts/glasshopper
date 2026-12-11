@@ -34,6 +34,17 @@ uint32_t stepCounter();
 // Quarter notes since the current pattern started.
 uint32_t beat();
 
+// Solo: while any track is soloed only those sound. Bit n = track n. Not saved.
+void setSolo(uint16_t mask);
+uint16_t solo();
+
+// Recording: while armed and playing, incoming notes are written to `track`
+// at the nearest step (a drum note goes to the drum track with that sound).
+void record(bool on);
+bool recording();
+void setRecordTrack(int track);
+uint32_t recorded();  // goes up with every note written, for the UI to redraw and save
+
 // Play a short note now (e.g. when a step is edited), from any task.
 void preview(uint8_t channel, uint8_t note, uint8_t vel);
 // Send a program change now, from any task.

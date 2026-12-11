@@ -18,6 +18,7 @@ static void initTrack(TrackConfig &t, const char *name, TrackType type, uint8_t 
 void clearPattern(Project &p, int pattern) {
   PatternData &d = p.patterns[pattern];
   memset(&p.autos[pattern], 0, sizeof(PatternAuto));
+  memset(&p.chords[pattern], 0, sizeof(PatternChords));
   for (int t = 0; t < kTracks; ++t) {
     TrackSeq &ts = d.tracks[t];
     ts.length = kPageSteps;  // one bar of 1/16
@@ -45,6 +46,75 @@ bool patternEmpty(const Project &p, int pattern) {
     }
   }
   return true;
+}
+
+int stepNotes(const Project &p, int pattern, int track, int step, uint8_t out[kVoices]) {
+  const Step &s = p.patterns[pattern].tracks[track].steps[step];
+  if (!stepOn(s)) return 0;
+  int n = 0;
+  out[n++] = s.note;
+  if (p.cfg[track].type == TrackType::Chord) {
+    for (uint8_t v : p.chords[pattern].v[track][step]) {
+      if (v) out[n++] = uint8_t(v - 1);
+    }
+  }
+  return n;
+}
+
+bool hasNote(const Project &p, int pattern, int track, int step, int note) {
+  uint8_t notes[kVoices];
+  const int n = stepNotes(p, pattern, track, step, notes);
+  for (int i = 0; i < n; ++i) {
+    if (notes[i] == note) return true;
+  }
+  return false;
+}
+
+void addNote(Project &p, int pattern, int track, int step, uint8_t note) {
+  Step &s = p.patterns[pattern].tracks[track].steps[step];
+  uint8_t *extra = p.chords[pattern].v[track][step];
+  if (!stepOn(s) || p.cfg[track].type != TrackType::Chord) {
+    memset(extra, 0, kVoices - 1);
+    s.note = note;
+    setStepOn(s, true);
+    return;
+  }
+  if (hasNote(p, pattern, track, step, note)) return;
+  for (int i = 0; i < kVoices - 1; ++i) {
+    if (extra[i] && i < kVoices - 2) continue;
+    extra[i] = uint8_t(note + 1);
+    return;
+  }
+}
+
+void removeNote(Project &p, int pattern, int track, int step, uint8_t note) {
+  uint8_t notes[kVoices];
+  const int n = stepNotes(p, pattern, track, step, notes);
+  Step &s = p.patterns[pattern].tracks[track].steps[step];
+  uint8_t *extra = p.chords[pattern].v[track][step];
+  if (n <= 1) {
+    if (n == 1 && notes[0] == note) setStepOn(s, false);
+    return;
+  }
+  int kept = 0;
+  memset(extra, 0, kVoices - 1);
+  for (int i = 0; i < n; ++i) {
+    if (notes[i] == note) continue;
+    if (kept == 0) s.note = notes[i];
+    else extra[kept - 1] = uint8_t(notes[i] + 1);
+    ++kept;
+  }
+}
+
+void transposeStep(Project &p, int pattern, int track, int step, int note) {
+  Step &s = p.patterns[pattern].tracks[track].steps[step];
+  const int by = note - s.note;
+  s.note = uint8_t(note);
+  for (uint8_t &v : p.chords[pattern].v[track][step]) {
+    if (!v) continue;
+    const int moved = v - 1 + by;
+    v = uint8_t((moved < 0 ? 0 : (moved > 126 ? 126 : moved)) + 1);
+  }
 }
 
 int laneCc(const Project &p, int track, int lane) {

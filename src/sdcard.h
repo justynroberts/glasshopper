@@ -14,4 +14,9 @@ bool slotUsed(int slot);        // slot 0..15
 bool save(int slot, const Project &p);
 bool load(int slot, Project &p);  // p untouched on failure
 
+// Autosaves while playing: two files used in turn, so one is always whole.
+// loadAuto only accepts this board's own files, newer than `newerThan`.
+bool saveAuto(int which, const Project &p, uint32_t revision);
+bool loadAuto(int which, Project &p, uint32_t newerThan, uint32_t *revision);
+
 }  // namespace sdcard

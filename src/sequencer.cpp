@@ -101,11 +101,28 @@ void trigger(uint8_t ch, uint8_t note, uint8_t vel, int64_t lenUs) {
 
 // Ratchets: the remaining hits of a step, spread evenly across it.
 struct Ratchet {
-  uint8_t left, ch, note, vel;
+  uint8_t left, ch, vel, count;
+  uint8_t notes[kVoices];
   uint32_t interval, next;  // engine ticks
   int64_t lenUs;
 };
 Ratchet s_ratchet[kTracks];
+
+volatile uint16_t s_solo = 0;
+bool silent(int t) { return s_proj->cfg[t].muted || (s_solo && !(s_solo & (1u << t))); }
+
+// Recording.
+volatile bool s_rec = false;
+volatile int s_recTrack = 0;
+volatile uint32_t s_recorded = 0;
+int32_t s_skip[kTracks];  // step just recorded ahead of the playhead: the player heard it already
+struct Held {             // notes being held, to measure their length
+  bool used;
+  uint8_t ch, note, track, pattern, step;
+  uint32_t stepTicks;
+  int64_t at;
+};
+Held s_held[16];
 
 // Automation: at a step with a point its value is sent; a smooth lane then
 // slides to the next point, sending each value it passes.
@@ -143,7 +160,7 @@ void advanceRamps() {  // once per engine tick
     for (int l = 0; l < kLanes; ++l) {
       Ramp &r = s_ramp[t][l];
       if (!r.on) continue;
-      if (++r.pos >= r.len || s_proj->cfg[t].muted) {
+      if (++r.pos >= r.len || silent(t)) {
         r.on = false;
         continue;
       }
@@ -165,8 +182,13 @@ void playStep(int t, uint32_t n) {
   s_stepCounter++;
   const Step &st = tr.steps[pos];
   s_ratchet[t].left = 0;
-  if (!cfg.muted) automationStep(t, pos, len, rateTicks(tr.rate));  // before the note it belongs to
-  if (!stepOn(st) || cfg.muted) return;
+  const bool skip = s_skip[t] == int32_t(n);
+  s_skip[t] = -1;
+  if (silent(t)) return;
+  automationStep(t, pos, len, rateTicks(tr.rate));  // before the note it belongs to
+  uint8_t notes[kVoices];
+  const int count = stepNotes(*s_proj, s_cur, t, pos, notes);
+  if (!count || skip) return;
   const int chance = stepChance(st);
   if (chance && int(esp_random() % 100) >= chancePercent(chance)) return;
   // Gate scales with the step length (gate is stored in 1/16-step ticks).
@@ -177,9 +199,11 @@ void playStep(int t, uint32_t n) {
     const uint32_t interval = stepTicks / hits;
     gateTicks = std::min<int64_t>(gateTicks, interval * 3 / 4);  // keep the hits separate
     if (gateTicks < 1) gateTicks = 1;
-    s_ratchet[t] = {uint8_t(hits - 1), cfg.channel, st.note, st.vel, interval, s_tick + interval, gateTicks * s_tickUs};
+    Ratchet &r = s_ratchet[t];
+    r = {uint8_t(hits - 1), cfg.channel, st.vel, uint8_t(count), {}, interval, s_tick + interval, gateTicks * s_tickUs};
+    std::copy(notes, notes + count, r.notes);
   }
-  trigger(cfg.channel, st.note, st.vel, gateTicks * s_tickUs);
+  for (int i = 0; i < count; ++i) trigger(cfg.channel, notes[i], st.vel, gateTicks * s_tickUs);
 }
 
 // At the end of a pattern: song mode moves along the chain; pattern mode
@@ -213,16 +237,57 @@ void onTick() {
     const uint32_t stepTicks = rateTicks(s_proj->patterns[s_cur].tracks[t].rate);
     const uint32_t n = s_tick / stepTicks;
     const uint32_t phase = s_tick % stepTicks;
-    const uint32_t swingTicks = (uint32_t(swing) - 50) * (2 * stepTicks) / 100;
+    const uint32_t swingTicks = ((uint32_t(swing) - 50) * (2 * stepTicks) + 50) / 100;  // rounded to a tick
     if (phase == ((n & 1) ? swingTicks : 0)) playStep(t, n);
     Ratchet &r = s_ratchet[t];
     if (r.left && s_tick == r.next) {
-      trigger(r.ch, r.note, r.vel, r.lenUs);
+      for (int i = 0; i < r.count; ++i) trigger(r.ch, r.notes[i], r.vel, r.lenUs);
       r.left--;
       r.next += r.interval;
     }
   }
   s_tick++;
+}
+
+// Incoming notes, from s_out->poll() on this task.
+void onNote(uint8_t ch, uint8_t note, uint8_t vel) {
+  const int64_t now = esp_timer_get_time();
+  if (!vel) {
+    for (Held &h : s_held) {
+      if (!h.used || h.ch != ch || h.note != note) continue;
+      h.used = false;
+      const int64_t gate = (now - h.at) * kTicksPer16th / (int64_t(h.stepTicks) * s_tickUs);
+      s_proj->patterns[h.pattern].tracks[h.track].steps[h.step].gate = uint8_t(std::clamp<int64_t>(gate, 1, 96));
+      s_recorded = s_recorded + 1;
+    }
+    return;
+  }
+  if (!s_rec || !s_playing) return;
+  int t = s_recTrack;
+  if (s_proj->cfg[t].type == TrackType::Drum && s_proj->cfg[t].note != note) {  // another drum track's sound?
+    for (int i = 0; i < kTracks; ++i) {
+      if (s_proj->cfg[i].type == TrackType::Drum && s_proj->cfg[i].note == note) {
+        t = i;
+        break;
+      }
+    }
+  }
+  TrackSeq &tr = s_proj->patterns[s_cur].tracks[t];
+  const uint32_t stepTicks = rateTicks(tr.rate);
+  uint32_t n = (s_tick + stepTicks / 2) / stepTicks;  // nearest step
+  if (n * stepTicks >= patternTicks(s_proj->patterns[s_cur])) n = 0;
+  const bool ahead = n * stepTicks >= s_tick || (n == 0 && s_tick > stepTicks);
+  const int step = n % (tr.length ? tr.length : kPageSteps);
+  const bool drum = s_proj->cfg[t].type == TrackType::Drum;
+  addNote(*s_proj, s_cur, t, step, drum ? s_proj->cfg[t].note : note);
+  tr.steps[step].vel = vel;
+  if (ahead) s_skip[t] = int32_t(n);
+  for (Held &h : s_held) {
+    if (h.used) continue;
+    if (!drum) h = {true, ch, note, uint8_t(t), uint8_t(s_cur), uint8_t(step), stepTicks, now};
+    break;
+  }
+  s_recorded = s_recorded + 1;
 }
 
 void timerCb(void *) { xTaskNotifyGive(s_task); }
@@ -267,6 +332,7 @@ void task(void *) {
       s_next = -1;
       stopRamps();
       for (Ratchet &r : s_ratchet) r.left = 0;
+      for (int32_t &k : s_skip) k = -1;
       if (s_proj->songMode && s_proj->chainLen > 0) {
         s_chainPos = s_startChain % s_proj->chainLen;
         s_cur = s_proj->chain[s_chainPos] % kPatterns;
@@ -284,6 +350,8 @@ void task(void *) {
     }
     if (s_stopReq) {
       s_stopReq = false;
+      s_rec = false;
+      for (Held &h : s_held) h.used = false;
       if (s_playing) {
         s_playing = false;
         if (clockOut()) s_out->realtime(0xFC);
@@ -326,6 +394,7 @@ void begin(MidiOut *out, Project *project) {
   s_tickUs = periodUs(project->bpm);
   s_previewQ = xQueueCreate(16, sizeof(Msg));
   out->setRealtimeHandler(onRealtime);
+  out->setNoteHandler(onNote);
   xTaskCreatePinnedToCore(task, "seq", 4096, nullptr, 10, &s_task, 0);
 
   const esp_timer_create_args_t args = {.callback = timerCb,
@@ -372,6 +441,12 @@ int queuedPattern() { return s_next; }
 int chainPosition() { return s_chainPos; }
 void queuePattern(int pattern) { s_next = (pattern == s_cur) ? -1 : constrain(pattern, 0, kPatterns - 1); }
 uint32_t stepCounter() { return s_stepCounter; }
+void setSolo(uint16_t mask) { s_solo = mask; }
+uint16_t solo() { return s_solo; }
+void record(bool on) { s_rec = on; }
+bool recording() { return s_rec; }
+void setRecordTrack(int track) { s_recTrack = track; }
+uint32_t recorded() { return s_recorded; }
 uint32_t beat() { return s_tick / kPpqn; }
 
 void preview(uint8_t channel, uint8_t note, uint8_t vel) {

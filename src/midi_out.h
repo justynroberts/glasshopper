@@ -23,6 +23,8 @@ class MidiOut {
   // Called from poll() for each incoming realtime byte (F8 clock, FA start,
   // FB continue, FC stop).
   void setRealtimeHandler(void (*fn)(uint8_t)) { realtimeHandler_ = fn; }
+  // Called from poll() for each incoming note; velocity 0 = note off.
+  void setNoteHandler(void (*fn)(uint8_t ch, uint8_t note, uint8_t vel)) { noteHandler_ = fn; }
   // True once after the host asked for a screenshot (SysEx command 02).
   virtual bool takeScreenshotRequest() { return false; }
   // Pending UI test command (SysEx 04 <mode> <track>), or false.
@@ -65,6 +67,7 @@ class MidiOut {
 
  protected:
   void (*realtimeHandler_)(uint8_t) = nullptr;
+  void (*noteHandler_)(uint8_t, uint8_t, uint8_t) = nullptr;
 };
 
 // Class-compliant USB MIDI device over the S3's native USB (TinyUSB).

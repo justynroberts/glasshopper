@@ -21,7 +21,8 @@ static NullMidiOut s_out;
 static UsbMidiOut s_out;
 #endif
 
-static Project s_project;  // ~66 KB, internal RAM so the sequencer reads it fast
+
+static Project *s_project = nullptr;
 
 void setup() {
 #ifdef MIDI_NULL
@@ -29,14 +30,14 @@ void setup() {
 #endif
   s_out.begin();  // start USB first so the host enumerates while the display boots
 
-  if (!storage::load(s_project)) {
-    loadDefaultProject(s_project);
-  }
+  // ~150 KB, in PSRAM: the sequencer only reads a few bytes per tick.
+  s_project = static_cast<Project *>(ps_calloc(1, sizeof(Project)));
+  if (!storage::load(*s_project)) loadDefaultProject(*s_project);
 
   display::begin();
   touch::begin();
-  seq::begin(&s_out, &s_project);
-  ui::begin(&s_project, &s_out);
+  seq::begin(&s_out, s_project);
+  ui::begin(s_project, &s_out);
 }
 
 void loop() {
@@ -67,6 +68,6 @@ void loop() {
   if (s_out.takeScreenshotRequest()) {
     s_out.sendScreenshot(display::shown(), board::SCREEN_W, board::SCREEN_H);
   }
-  storage::service(s_project, seq::playing());
+  storage::service(*s_project, seq::playing());
   delay(1);  // let lower-priority tasks on this core run
 }
