@@ -17,7 +17,7 @@ using gfx::RGB;
 namespace ui {
 namespace {
 
-const char *kVersion = "0.9.1";
+const char *kVersion = "0.10.0";
 
 // ---- Colour ------------------------------------------------------------------
 // Every track has its own hue (OP-Z style); it tints the backdrop, lit pads
@@ -68,7 +68,7 @@ const Rect kChip{138, 4, 84, 50};
 constexpr int kBodyY = 60;
 constexpr int kBodyH = 256;
 
-enum View : uint8_t { V_PADS, V_NOTES, V_VEL, V_TRACK, V_SONG, V_FILES, V_TRACKS, V_INFO, V_KEY, V_STEP, V_TOOLS, V_VALUE };
+enum View : uint8_t { V_PADS, V_NOTES, V_VEL, V_TRACK, V_SONG, V_FILES, V_TRACKS, V_INFO, V_KEY, V_STEP, V_TOOLS, V_VALUE, V_AUTO };
 constexpr int kTabs = 6;
 const Icon *kTabIcons[kTabs] = {&kIcon_steps, &kIcon_notes, &kIcon_velocity, &kIcon_track, &kIcon_song, &kIcon_sd};
 Rect tabRect(int i) { return {int16_t(226 + i * 42), 4, 39, 50}; }
@@ -84,8 +84,17 @@ Rect cell4(int i) { return {int16_t(6 + (i % 4) * 119), int16_t(kBodyY + (i / 4)
 const Rect kKeys{6, kBodyY, 36, kBodyH};
 constexpr int kGridX = 46, kGridY = kBodyY, kColW = 23, kRowH = 32, kRows = 8;
 
-// Velocity: 16 sliders.
-Rect velRect(int i) { return {int16_t(8 + i * 26), kBodyY, 22, kBodyH}; }
+// Velocity and automation: lane keys, then 16 sliders.
+Rect laneRect(int i) { return {int16_t(6 + i * 104), kBodyY, 96, 50}; }
+constexpr int kVelY = kBodyY + 56;
+Rect velRect(int i) { return {int16_t(8 + i * 26), kVelY, 22, 316 - kVelY}; }
+constexpr int kVelTop = kVelY + 20, kVelBottom = 316 - 22;  // full and zero
+
+// Automation lane setup: eight common controls, then big keys.
+constexpr uint8_t kCcPresets[8] = {74, 71, 73, 72, 1, 10, 7, 91};
+Rect autoKeyRect(int i) { return {int16_t(6 + i * 119), 192, 111, 124}; }
+enum AutoKey : uint8_t { AK_CC, AK_SMOOTH, AK_CLEAR, AK_DONE };
+constexpr int kArmLane = 100;  // s_armedAct while "clear lane" waits for a second tap
 
 // Track page: five knobs, then five tall keys.
 // A row of n knobs shares the width; each knob answers anywhere in its column.
@@ -124,6 +133,7 @@ enum Field : uint8_t {
   F_CH, F_PGM, F_NOTE, F_LEN, F_RATE, F_SWING, F_BPM,  // track and project
   F_SNOTE, F_SVEL, F_SGATE, F_SCHANCE, F_SREP,       // the step being edited
   F_EHITS, F_EROT,                                   // euclidean generator
+  F_CC,                                              // automation lane: control number
   F_NONE
 };
 struct KnobDef {
@@ -178,7 +188,11 @@ int s_sel = 0;
 int s_pat = 0;         // pattern being edited
 int s_chainSel = 0;    // selected chain entry
 int s_chainScroll = 0; // first chain entry shown
-PatternData s_clip;
+struct PatternCopy {  // a whole pattern: steps and automation
+  PatternData steps;
+  PatternAuto autos;
+};
+PatternCopy s_clip;
 bool s_hasClip = false;
 int s_page = 0;
 uint32_t s_lastTouch = 0;
@@ -196,7 +210,7 @@ int s_armedAct = -1;     // which song key is waiting for "sure?"
 char s_status[32] = "";
 int s_stepIdx = 0;  // step open in the step editor
 int s_eucHits = 4, s_eucRot = 0;
-PatternData s_undo;  // one level: the pattern before the last big edit
+PatternCopy s_undo;  // one level: the pattern before the last big edit
 int s_undoPat = -1;
 char s_toast[32] = "";
 Field s_valField = F_BPM;  // value panel: what it edits, its value on opening, the view behind it
@@ -208,6 +222,7 @@ uint32_t s_phase[4];    // microseconds: backdrop copy, top bar, all drawing, pu
 uint32_t s_drawMs = 0;  // how long the last redraw took (debug report)
 uint32_t s_taps[8];  // tap tempo
 int s_tapCount = 0;
+int s_lane = 0;  // velocity page: 0 velocity, 1.. automation lanes
 uint32_t s_evT = 0;  // when the touch being handled happened
 uint32_t s_toastAt = 0;
 constexpr uint32_t kToastMs = 1300, kHoldMs = 450;
@@ -228,8 +243,11 @@ struct Press {
 } s_press;
 
 void applyTheme();
+void startField(Field f);
 TrackConfig &cfg() { return P->cfg[s_sel]; }
 TrackSeq &part() { return P->patterns[s_pat].tracks[s_sel]; }
+uint8_t *autoLane(int lane) { return P->autos[s_pat].v[s_sel][lane]; }
+int editLane() { return max(0, s_lane - 1); }  // the automation lane being edited
 RGB trackColor() { return s_trackColors[s_sel]; }
 int pageCount() { return (part().length + kPageSteps - 1) / kPageSteps; }
 uint8_t keyRoot() { return P->keyRoot % 12; }
@@ -294,8 +312,17 @@ void toast(const char *fmt, int a = 0, int b = 0) {
 }
 
 // Keep the current pattern so the next edit can be undone.
+void grab(PatternCopy &to, int pattern) {
+  memcpy(&to.steps, &P->patterns[pattern], sizeof(PatternData));
+  memcpy(&to.autos, &P->autos[pattern], sizeof(PatternAuto));
+}
+void put(const PatternCopy &from, int pattern) {
+  memcpy(&P->patterns[pattern], &from.steps, sizeof(PatternData));
+  memcpy(&P->autos[pattern], &from.autos, sizeof(PatternAuto));
+}
+
 void snapshot() {
-  memcpy(&s_undo, &P->patterns[s_pat], sizeof(PatternData));
+  grab(s_undo, s_pat);
   s_undoPat = s_pat;
 }
 
@@ -326,6 +353,7 @@ int getValue(Field f) {
     case F_SREP: return stepRepeats(editStep());
     case F_EHITS: return s_eucHits;
     case F_EROT: return s_eucRot;
+    case F_CC: return laneCc(*P, s_sel, editLane());
     default: return 0;
   }
 }
@@ -370,6 +398,11 @@ void setValue(Field f, int v) {
     case F_SREP: setStepRepeats(editStep(), constrain(v, 1, 4)); break;
     case F_EHITS: s_eucHits = constrain(v, 0, int(q.length)); break;
     case F_EROT: s_eucRot = constrain(v, 0, max(0, int(q.length) - 1)); break;
+    case F_CC: {  // 120 and up are channel mode messages, not controls
+      uint8_t &b = P->autoCc[s_sel][editLane()];
+      b = uint8_t((b & 0x80) | constrain(v, 1, 119));
+      break;
+    }
     default: return;
   }
   if (getValue(f) == old) return;
@@ -399,7 +432,7 @@ void setValue(Field f, int v) {
 // Larger step for the value panel's outer keys; 0 = none.
 int bigStep(Field f) {
   switch (f) {
-    case F_BPM: case F_PGM: case F_SVEL: return 10;
+    case F_BPM: case F_PGM: case F_SVEL: case F_CC: return 10;
     case F_NOTE: case F_SNOTE: return 12;  // an octave
     case F_LEN: return 16;                 // a bar
     case F_SWING: return 5;
@@ -469,7 +502,7 @@ void drawTopBar() {
   for (int i = 0; i < kTabs; ++i) {
     const Rect r = tabRect(i);
     const bool active = shown == i || ((shown == V_KEY || shown == V_TOOLS) && i == V_TRACK) ||
-                        (shown == V_STEP && i == s_returnView);
+                        (shown == V_STEP && i == s_returnView) || (shown == V_AUTO && i == V_VEL);
     if (active) gfx::fill(r.x, r.y, r.w, r.h, 14, kHi, 235);
     else gfx::glass(r.x, r.y, r.w, r.h, 14);
     gfx::iconCentered(*kTabIcons[i], r.cx(), r.cy(), active ? gfx::kInk : gfx::kWhite);
@@ -613,11 +646,40 @@ void drawNotes() {
   }
 }
 
+void laneName(int lane, char *buf, int len) {
+  const int cc = laneCc(*P, s_sel, lane);
+  const char *name = ccName(cc);
+  if (name) snprintf(buf, len, "%s", name);
+  else snprintf(buf, len, "cc %d", cc);
+}
+
+// Velocity, or an automation lane: filled bars are points, faint ones the
+// value in force between them (held, or sliding on a smooth lane).
 void drawVelocity() {
   const TrackSeq &t = part();
   const RGB c = trackColor();
   const int8_t pos = playPos(s_sel);
-  char buf[8];
+  char buf[12];
+  for (int i = 0; i < 4; ++i) {
+    const Rect r = laneRect(i);
+    const bool on = i == s_lane;
+    if (on) gfx::fill(r.x, r.y, r.w, r.h, 14, kHi, 235);
+    else gfx::glass(r.x, r.y, r.w, r.h, 14);
+    const RGB fg = on ? gfx::kInk : gfx::kWhite;
+    if (i == 3) {
+      gfx::textCentered(r.cx(), r.cy() + 5, "setup", s_lane ? gfx::kWhite : gfx::kGrey, kFontMid, 8);
+      continue;
+    }
+    if (i == 0) snprintf(buf, sizeof(buf), "velocity");
+    else laneName(i - 1, buf, sizeof(buf));
+    gfx::textCentered(r.cx(), r.cy() + 5, buf, fg, kFontMid, 8);
+    bool used = false;
+    if (i) for (int k = 0; k < t.length; ++k) used |= autoLane(i - 1)[k] != 0;
+    if (used) gfx::circle(r.x + r.w - 10, r.y + 10, 3, on ? gfx::kInk : c);
+  }
+
+  const uint8_t *lane = s_lane ? autoLane(s_lane - 1) : nullptr;
+  const bool smooth = lane && laneSmooth(*P, s_sel, s_lane - 1);
   for (int k = 0; k < kPageSteps; ++k) {
     const int i = s_page * kPageSteps + k;
     const Rect r = velRect(k);
@@ -625,13 +687,16 @@ void drawVelocity() {
       gfx::fill(r.x, r.y, r.w, r.h, 9, gfx::kWhite, 8);
       continue;
     }
-    const Step &s = t.steps[i];
+    const bool strong = lane ? lane[i] != 0 : stepOn(t.steps[i]);
+    const int v = lane ? autoValue(lane, t.length, i, smooth) : t.steps[i].vel;
     gfx::glass(r.x, r.y, r.w, r.h, 9);
-    const int top = r.y + 22, bottom = r.y + r.h - 20;
-    const int fh = (bottom - top) * (s.vel - 1) / 126;
-    gfx::fill(r.x + 4, bottom - fh, r.w - 8, fh + 4, 5, stepOn(s) ? c : gfx::kWhite, stepOn(s) ? 235 : 40);
-    snprintf(buf, sizeof(buf), "%d", s.vel);
-    gfx::textCentered(r.cx(), r.y + 15, buf, stepOn(s) ? gfx::kWhite : gfx::kGrey, kFontTiny, 5);
+    if (v >= 0) {
+      const int fh = (kVelBottom - kVelTop) * v / 127;
+      gfx::fill(r.x + 4, kVelBottom - fh, r.w - 8, fh + 4, 5, strong ? c : gfx::kWhite, strong ? 235 : 40);
+    }
+    if (v >= 0) snprintf(buf, sizeof(buf), "%d", v);
+    else snprintf(buf, sizeof(buf), "-");
+    gfx::textCentered(r.cx(), r.y + 14, buf, strong ? gfx::kWhite : gfx::kGrey, kFontTiny, 5);
     snprintf(buf, sizeof(buf), "%d", i + 1);
     gfx::textCentered(r.cx(), r.y + r.h - 6, buf, k % 4 == 0 ? gfx::kWhite : gfx::kGrey, kFontTiny, 5);
     if (i == pos) gfx::fill(r.x, r.y + r.h - 3, r.w, 3, 1, kHi);
@@ -833,7 +898,7 @@ void drawSong() {
   for (int i = 0; i < kPatterns; ++i) {
     const Rect r = patRect(i);
     const bool sel = i == s_pat;
-    const bool empty = patternEmpty(P->patterns[i]);
+    const bool empty = patternEmpty(*P, i);
     if (sel) gfx::fill(r.x, r.y, r.w, r.h, 12, kHi, 235);
     else gfx::glass(r.x, r.y, r.w, r.h, 12, empty ? 12 : 30);
     if (i == playingPat) gfx::ring(r.x + r.w - 10, r.y + 10, 5, 2, sel ? gfx::kInk : kHi);  // playing now
@@ -879,7 +944,7 @@ void drawSong() {
       {&kIcon_dup, "dup", false, gfx::kWhite, true},
       {&kIcon_copy, "copy", false, gfx::kWhite, true},
       {&kIcon_paste, pasteArmed ? "sure?" : "paste", pasteArmed, kRed, s_hasClip},
-      {&kIcon_clear, clearArmed ? "sure?" : "clear", clearArmed, kRed, !patternEmpty(P->patterns[s_pat])},
+      {&kIcon_clear, clearArmed ? "sure?" : "clear", clearArmed, kRed, !patternEmpty(*P, s_pat)},
       {&kIcon_undo, "undo", false, gfx::kWhite, s_undoPat >= 0},
   };
   for (int i = 0; i < kActs; ++i) {
@@ -970,6 +1035,7 @@ KnobDef valueDef(Field f) {
   for (const KnobDef &k : kStepKnobs) if (k.field == f) return k;
   if (f == F_EHITS) return {f, "hits", &kIcon_euclid, kGreen};
   if (f == F_EROT) return {f, "rotate", &kIcon_euclid, kBlue};
+  if (f == F_CC) return {f, "control number", &kIcon_channel, kBlue};
   return {F_BPM, "tempo", &kIcon_tempo, gfx::kWhite};
 }
 
@@ -987,8 +1053,31 @@ void valueRange(Field f, int &lo, int &hi) {
     case F_SREP: lo = 1, hi = 4; break;
     case F_EHITS: hi = part().length; break;
     case F_EROT: hi = max(1, part().length - 1); break;
+    case F_CC: lo = 1, hi = 119; break;
     default: break;
   }
+}
+
+void drawAutoSetup() {
+  const int lane = editLane(), cc = laneCc(*P, s_sel, lane);
+  char buf[12];
+  for (int i = 0; i < 8; ++i) {
+    const Rect r = cell4(i);
+    const bool on = kCcPresets[i] == cc;
+    if (on) gfx::fill(r.x, r.y, r.w, r.h, 14, kHi, 235);
+    else gfx::glass(r.x, r.y, r.w, r.h, 14);
+    gfx::textCentered(r.cx(), r.y + 28, ccName(kCcPresets[i]), on ? gfx::kInk : gfx::kWhite, kFontMid, 8);
+    snprintf(buf, sizeof(buf), "cc %d", kCcPresets[i]);
+    gfx::textCentered(r.cx(), r.y + 46, buf, on ? gfx::kInk : gfx::kGrey, kFontSmall, 6);
+  }
+  const bool smooth = laneSmooth(*P, s_sel, lane);
+  const bool sure = armed(millis()) && s_armedAct == kArmLane;
+  snprintf(buf, sizeof(buf), "cc %d", cc);
+  drawBigKey(autoKeyRect(AK_CC), kIcon_channel, buf, false, gfx::kWhite);
+  drawBigKey(autoKeyRect(AK_SMOOTH), smooth ? kIcon_swing : kIcon_steps, smooth ? "smooth" : "stepped", false,
+             gfx::kWhite);
+  drawBigKey(autoKeyRect(AK_CLEAR), kIcon_clear, sure ? "sure?" : "clear", sure, kRed);
+  drawBigKey(autoKeyRect(AK_DONE), kIcon_velocity, "done", true, gfx::kWhite);
 }
 
 void drawValue() {
@@ -1104,6 +1193,7 @@ void draw() {
       case V_FILES: drawFiles(); break;
       case V_TRACKS: drawTracks(); break;
       case V_VALUE: drawValue(); break;
+      case V_AUTO: drawAutoSetup(); break;
       default: break;
     }
     if (usesPages(s_view)) drawPages();
@@ -1225,22 +1315,82 @@ void gridTouched(int x, int y, bool first) {
   s_press.last = key;
 }
 
+// Draw velocities or automation. A fast stroke skips columns, so the ones
+// between two readings are filled in along the line. On an automation lane,
+// dragging below zero removes points.
 void velTouched(int x, int y) {
+  if (x < velRect(0).x - 2 || x >= velRect(kPageSteps - 1).x + 24) return;
   TrackSeq &t = part();
-  int k = -1;
-  for (int j = 0; j < kPageSteps; ++j) {
-    const Rect r = velRect(j);
-    if (x >= r.x - 2 && x < r.x + r.w + 2) k = j;
-  }
-  const int i = s_page * kPageSteps + k;
-  if (k < 0 || i >= t.length) return;
-  const Rect r = velRect(k);
-  const int top = r.y + 22, bottom = r.y + r.h - 20;
-  const float frac = constrain(float(bottom - y) / (bottom - top), 0.f, 1.f);
-  const uint8_t v = uint8_t(1 + lroundf(frac * 126));
-  if (t.steps[i].vel != v) {
-    t.steps[i].vel = v;
+  const int col = constrain((x - 6) / 26, 0, kPageSteps - 1);
+  const int value = constrain((kVelBottom - y) * 127 / (kVelBottom - kVelTop), 0, 127);
+  const bool erase = s_lane && y > kVelBottom + 8;
+  const int from = s_press.last < 0 ? col : s_press.last, n = abs(col - from);
+  const int v0 = s_press.last < 0 ? value : s_press.startValue;
+  for (int d = n ? 1 : 0; d <= n; ++d) {
+    const int i = s_page * kPageSteps + from + (col > from ? d : -d);
+    if (i >= t.length) continue;
+    const int v = n ? v0 + (value - v0) * d / n : value;
+    uint8_t &cell = s_lane ? autoLane(s_lane - 1)[i] : t.steps[i].vel;
+    const uint8_t next = s_lane ? (erase ? 0 : uint8_t(v + 1)) : uint8_t(max(1, v));
+    if (cell == next) continue;
+    cell = next;
     changed();
+    if (s_lane && !erase && i % kPageSteps == col) {  // heard at once, which also lets a DAW learn the control
+      seq::sendControl(cfg().channel, laneCc(*P, s_sel, s_lane - 1), uint8_t(v));
+    }
+  }
+  s_press.last = col;
+  s_press.startValue = value;
+}
+
+void velPress(const touch::Point &p) {
+  if (p.y >= kVelY - 3) {
+    s_press.target = T_VEL;
+    velTouched(p.x, p.y);
+    return;
+  }
+  for (int i = 0; i < 4; ++i) {
+    if (!laneRect(i).hit(p.x, p.y, 3)) continue;
+    if (i < 3) s_lane = i;
+    else if (s_lane) openView(V_AUTO);
+    else toast("pick a lane first");
+    s_dirty = true;
+  }
+}
+
+void autoPress(const touch::Point &p, uint32_t now) {
+  uint8_t &b = P->autoCc[s_sel][editLane()];
+  for (int i = 0; i < 8; ++i) {
+    if (!cell4(i).hit(p.x, p.y, 3)) continue;
+    b = uint8_t((b & 0x80) | kCcPresets[i]);
+    changed();
+    return;
+  }
+  for (int i = 0; i < 4; ++i) {
+    if (!autoKeyRect(i).hit(p.x, p.y, 3)) continue;
+    switch (AutoKey(i)) {
+      case AK_CC: startField(F_CC); break;
+      case AK_SMOOTH:
+        b ^= 0x80;
+        changed();
+        break;
+      case AK_CLEAR:
+        if (armed(now) && s_armedAct == kArmLane) {
+          snapshot();
+          memset(autoLane(editLane()), 0, kSteps);
+          toast("lane cleared");
+          s_armedAt = 0;
+          changed();
+        } else {
+          s_armedAt = now;
+          s_armedSave = false;
+          s_armedAct = kArmLane;
+          s_dirty = true;
+        }
+        break;
+      case AK_DONE: openView(V_VEL); break;
+    }
+    return;
   }
 }
 
@@ -1273,17 +1423,17 @@ void openStepEditor(int i) {
 int nextEmptyPattern(int from) {
   for (int k = 1; k < kPatterns; ++k) {
     const int i = (from + k) % kPatterns;
-    if (patternEmpty(P->patterns[i])) return i;
+    if (patternEmpty(*P, i)) return i;
   }
   return -1;
 }
 
 void undo() {
   if (s_undoPat < 0) return;
-  static PatternData cur;  // swap, so a second undo redoes (static: too big for the stack)
-  memcpy(&cur, &P->patterns[s_undoPat], sizeof(PatternData));
-  memcpy(&P->patterns[s_undoPat], &s_undo, sizeof(PatternData));
-  memcpy(&s_undo, &cur, sizeof(PatternData));
+  static PatternCopy cur;  // swap, so a second undo redoes (static: too big for the stack)
+  grab(cur, s_undoPat);
+  put(s_undo, s_undoPat);
+  memcpy(&s_undo, &cur, sizeof(cur));
   selectPattern(s_undoPat);
   toast("undo");
   changed();
@@ -1353,6 +1503,7 @@ void toolsPress(const touch::Point &p) {
     }
     snapshot();
     memcpy(&q.steps[len], &q.steps[0], sizeof(Step) * len);
+    for (int l = 0; l < kLanes; ++l) memcpy(autoLane(l) + len, autoLane(l), len);
     q.length = len * 2;
     toast("doubled to %d steps", q.length);
     changed();
@@ -1367,6 +1518,11 @@ void toolsPress(const touch::Point &p) {
         Step tmp[kSteps];
         for (int k = 0; k < len; ++k) tmp[(k + (i == TK_RIGHT ? 1 : len - 1)) % len] = q.steps[k];
         memcpy(q.steps, tmp, sizeof(Step) * len);
+        for (int l = 0; l < kLanes; ++l) {  // automation moves with its steps
+          uint8_t av[kSteps];
+          for (int k = 0; k < len; ++k) av[(k + (i == TK_RIGHT ? 1 : len - 1)) % len] = autoLane(l)[k];
+          memcpy(autoLane(l), av, len);
+        }
         changed();
         break;
       }
@@ -1455,6 +1611,7 @@ void songPress(const touch::Point &p, uint32_t now) {
         const int to = nextEmptyPattern(s_pat);
         if (to >= 0) {
           memcpy(&P->patterns[to], &P->patterns[s_pat], sizeof(PatternData));
+          memcpy(&P->autos[to], &P->autos[s_pat], sizeof(PatternAuto));
           toast("P%d copied to P%d", s_pat + 1, to + 1);
           selectPattern(to);
           changed();
@@ -1464,15 +1621,15 @@ void songPress(const touch::Point &p, uint32_t now) {
         break;
       }
       case A_COPY:
-        memcpy(&s_clip, &P->patterns[s_pat], sizeof(PatternData));
+        grab(s_clip, s_pat);
         s_hasClip = true;
         toast("copied P%d", s_pat + 1);
         break;
       case A_PASTE:
         if (!s_hasClip) break;
-        if (patternEmpty(P->patterns[s_pat]) || (armed(now) && s_armedAct == A_PASTE)) {
+        if (patternEmpty(*P, s_pat) || (armed(now) && s_armedAct == A_PASTE)) {
           snapshot();
-          memcpy(&P->patterns[s_pat], &s_clip, sizeof(PatternData));
+          put(s_clip, s_pat);
           toast("pasted into P%d", s_pat + 1);
           s_armedAt = 0;
           changed();
@@ -1484,10 +1641,10 @@ void songPress(const touch::Point &p, uint32_t now) {
         }
         break;
       case A_CLEAR:  // every track of this pattern; lengths and rates go back to one bar of 1/16
-        if (patternEmpty(P->patterns[s_pat])) break;
+        if (patternEmpty(*P, s_pat)) break;
         if (armed(now) && s_armedAct == A_CLEAR) {
           snapshot();
-          clearPattern(*P, P->patterns[s_pat]);
+          clearPattern(*P, s_pat);
           toast("P%d cleared", s_pat + 1);
           s_armedAt = 0;
           changed();
@@ -1627,8 +1784,10 @@ void beginPress(const touch::Point &p) {
       }
       break;
     case V_VEL:
-      s_press.target = T_VEL;
-      velTouched(p.x, p.y);
+      velPress(p);
+      break;
+    case V_AUTO:
+      autoPress(p, now);
       break;
     case V_TRACK: {
       if (p.y < kKnobTop) break;
@@ -1658,6 +1817,7 @@ void beginPress(const touch::Point &p) {
             if (armed(now) && !s_armedSave && s_armedAct < 0) {
               snapshot();
               for (Step &s : part().steps) setStepOn(s, false);
+              memset(P->autos[s_pat].v[s_sel], 0, sizeof(P->autos[s_pat].v[s_sel]));
               toast("track cleared");
               s_armedAt = 0;
               changed();
@@ -1926,7 +2086,7 @@ void show(uint8_t view, uint8_t track) {
   }
   selectTrack(track);
   if (view == V_VALUE) openValue(F_BPM);
-  else if (view <= V_TOOLS) openView(View(view));
+  else if (view <= V_TOOLS || view == V_AUTO) openView(View(view));
   draw();
 }
 

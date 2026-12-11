@@ -15,7 +15,9 @@ static void initTrack(TrackConfig &t, const char *name, TrackType type, uint8_t 
   t.program = kNoProgram;
 }
 
-void clearPattern(const Project &p, PatternData &d) {
+void clearPattern(Project &p, int pattern) {
+  PatternData &d = p.patterns[pattern];
+  memset(&p.autos[pattern], 0, sizeof(PatternAuto));
   for (int t = 0; t < kTracks; ++t) {
     TrackSeq &ts = d.tracks[t];
     ts.length = kPageSteps;  // one bar of 1/16
@@ -29,13 +31,60 @@ void clearPattern(const Project &p, PatternData &d) {
   }
 }
 
-bool patternEmpty(const PatternData &d) {
-  for (const TrackSeq &ts : d.tracks) {
+bool patternEmpty(const Project &p, int pattern) {
+  for (const auto &track : p.autos[pattern].v) {
+    for (const auto &lane : track) {
+      for (uint8_t v : lane) {
+        if (v) return false;
+      }
+    }
+  }
+  for (const TrackSeq &ts : p.patterns[pattern].tracks) {
     for (const Step &s : ts.steps) {
       if (stepOn(s)) return false;
     }
   }
   return true;
+}
+
+int laneCc(const Project &p, int track, int lane) {
+  static const uint8_t kDefault[kLanes] = {74, 71};
+  const int cc = p.autoCc[track][lane] & 0x7F;
+  return cc ? cc : kDefault[lane];
+}
+
+int nextPoint(const uint8_t *lane, int len, int step) {
+  for (int d = 1; d < len; ++d) {
+    if (lane[(step + d) % len]) return d;
+  }
+  return 0;
+}
+
+int autoValue(const uint8_t *lane, int len, int step, bool smooth) {
+  if (lane[step]) return lane[step] - 1;
+  for (int back = 1; back < len; ++back) {
+    const int from = (step - back + len) % len;
+    if (!lane[from]) continue;
+    const int a = lane[from] - 1;
+    const int gap = nextPoint(lane, len, from);
+    if (!smooth || !gap) return a;
+    return a + (lane[(from + gap) % len] - 1 - a) * back / gap;
+  }
+  return -1;
+}
+
+const char *ccName(int cc) {
+  switch (cc) {
+    case 1: return "mod";
+    case 7: return "volume";
+    case 10: return "pan";
+    case 71: return "reso";
+    case 72: return "release";
+    case 73: return "attack";
+    case 74: return "cutoff";
+    case 91: return "reverb";
+    default: return nullptr;
+  }
 }
 
 uint32_t patternTicks(const PatternData &d) {
@@ -81,7 +130,7 @@ void loadDefaultProject(Project &p) {
   initTrack(c[14], "FX", TrackType::Lead, 7, 60);
   initTrack(c[15], "Aux", TrackType::Lead, 8, 60);
 
-  for (PatternData &d : p.patterns) clearPattern(p, d);
+  for (int i = 0; i < kPatterns; ++i) clearPattern(p, i);
 
   TrackSeq *t = p.patterns[0].tracks;
   for (int s : {0, 4, 8, 12}) set(t[0], s, 110);

@@ -54,7 +54,7 @@ struct Pending {
 Pending s_pending[64];
 
 struct Msg {
-  uint8_t kind;  // 0 preview note, 1 program change
+  uint8_t kind;  // 0 preview note, 1 program change, 2 control change
   uint8_t ch, a, b;
 };
 
@@ -107,6 +107,55 @@ struct Ratchet {
 };
 Ratchet s_ratchet[kTracks];
 
+// Automation: at a step with a point its value is sent; a smooth lane then
+// slides to the next point, sending each value it passes.
+struct Ramp {
+  bool on;
+  uint8_t from, to;
+  int16_t last;       // last value sent, -1 = none
+  uint32_t pos, len;  // engine ticks
+};
+Ramp s_ramp[kTracks][kLanes];
+
+void stopRamps() {
+  for (auto &track : s_ramp) {
+    for (Ramp &r : track) r.on = false, r.last = -1;
+  }
+}
+
+void automationStep(int t, int pos, int len, uint32_t stepTicks) {
+  for (int l = 0; l < kLanes; ++l) {
+    const uint8_t *lane = s_proj->autos[s_cur].v[t][l];
+    const uint8_t v = lane[pos];
+    if (!v) continue;
+    Ramp &r = s_ramp[t][l];
+    s_out->controlChange(s_proj->cfg[t].channel, laneCc(*s_proj, t, l), v - 1);
+    r.last = v - 1;
+    r.on = false;
+    const int gap = laneSmooth(*s_proj, t, l) ? nextPoint(lane, len, pos) : 0;
+    const uint8_t target = gap ? lane[(pos + gap) % len] : 0;
+    if (target && target != v) r = {true, uint8_t(v - 1), uint8_t(target - 1), int16_t(v - 1), 0, gap * stepTicks};
+  }
+}
+
+void advanceRamps() {  // once per engine tick
+  for (int t = 0; t < kTracks; ++t) {
+    for (int l = 0; l < kLanes; ++l) {
+      Ramp &r = s_ramp[t][l];
+      if (!r.on) continue;
+      if (++r.pos >= r.len || s_proj->cfg[t].muted) {
+        r.on = false;
+        continue;
+      }
+      if (r.pos & 1) continue;  // every second tick (about 5 ms) is smooth enough
+      const int v = r.from + (int(r.to) - r.from) * int(r.pos) / int(r.len);
+      if (v == r.last) continue;
+      r.last = v;
+      s_out->controlChange(s_proj->cfg[t].channel, laneCc(*s_proj, t, l), v);
+    }
+  }
+}
+
 void playStep(int t, uint32_t n) {
   const TrackConfig &cfg = s_proj->cfg[t];
   const TrackSeq &tr = s_proj->patterns[s_cur].tracks[t];
@@ -116,6 +165,7 @@ void playStep(int t, uint32_t n) {
   s_stepCounter++;
   const Step &st = tr.steps[pos];
   s_ratchet[t].left = 0;
+  if (!cfg.muted) automationStep(t, pos, len, rateTicks(tr.rate));  // before the note it belongs to
   if (!stepOn(st) || cfg.muted) return;
   const int chance = stepChance(st);
   if (chance && int(esp_random() % 100) >= chancePercent(chance)) return;
@@ -135,6 +185,7 @@ void playStep(int t, uint32_t n) {
 // At the end of a pattern: song mode moves along the chain; pattern mode
 // switches to a queued pattern or loops.
 void patternEnd() {
+  const int before = s_cur;
   if (s_proj->songMode && s_proj->chainLen > 0) {
     s_chainPos = (s_chainPos + 1) % s_proj->chainLen;
     s_cur = s_proj->chain[s_chainPos] % kPatterns;
@@ -143,11 +194,13 @@ void patternEnd() {
     s_next = -1;
   }
   s_tick = 0;
+  if (s_cur != before) stopRamps();
   for (Ratchet &r : s_ratchet) r.left = 0;
 }
 
 void onTick() {
   if (s_tick >= patternTicks(s_proj->patterns[s_cur])) patternEnd();
+  advanceRamps();
   // MIDI clock out at 24 PPQN: every 4th engine tick (the count never resets).
   static uint32_t clockTick = 0;
   if (clockTick++ % (kPpqn / 24) == 0 && clockOut()) {
@@ -212,6 +265,7 @@ void task(void *) {
       releaseAll();
       s_tick = 0;
       s_next = -1;
+      stopRamps();
       for (Ratchet &r : s_ratchet) r.left = 0;
       if (s_proj->songMode && s_proj->chainLen > 0) {
         s_chainPos = s_startChain % s_proj->chainLen;
@@ -244,7 +298,8 @@ void task(void *) {
     Msg m;
     while (xQueueReceive(s_previewQ, &m, 0) == pdTRUE) {
       if (m.kind == 0) trigger(m.ch, m.a, m.b, 200000);
-      else s_out->programChange(m.ch, m.a);
+      else if (m.kind == 1) s_out->programChange(m.ch, m.a);
+      else s_out->controlChange(m.ch, m.a, m.b);
     }
 
     if (external()) {  // the timer is ignored; received clocks drive the engine
@@ -320,6 +375,11 @@ uint32_t stepCounter() { return s_stepCounter; }
 
 void preview(uint8_t channel, uint8_t note, uint8_t vel) {
   const Msg m{0, channel, note, vel};
+  xQueueSend(s_previewQ, &m, 0);
+}
+
+void sendControl(uint8_t channel, uint8_t cc, uint8_t value) {
+  const Msg m{2, channel, cc, value};
   xQueueSend(s_previewQ, &m, 0);
 }
 

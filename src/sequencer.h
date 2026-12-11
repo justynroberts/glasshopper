@@ -35,6 +35,7 @@ uint32_t stepCounter();
 // Play a short note now (e.g. when a step is edited), from any task.
 void preview(uint8_t channel, uint8_t note, uint8_t vel);
 // Send a program change now, from any task.
+void sendControl(uint8_t channel, uint8_t cc, uint8_t value);  // hear a drawn automation value at once
 void sendProgram(uint8_t channel, uint8_t program);
 
 }  // namespace seq

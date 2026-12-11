@@ -14,6 +14,7 @@ constexpr int kPatterns = 16;
 constexpr int kSteps = 64;  // per track per pattern: four pages of 16
 constexpr int kPageSteps = 16;
 constexpr int kChainMax = 64;
+constexpr int kLanes = 2;  // automation lanes per track
 constexpr int kPpqn = 96;                 // engine resolution
 constexpr int kTicksPer16th = kPpqn / 4;  // 24
 constexpr uint8_t kNoProgram = 0xFF;
@@ -59,6 +60,12 @@ struct PatternData {
   TrackSeq tracks[kTracks];
 };
 
+// Automation for one pattern: a control change value per step, stored as
+// value + 1 so that 0 means "no point here".
+struct PatternAuto {
+  uint8_t v[kTracks][kLanes][kSteps];
+};
+
 struct Project {
   uint16_t bpm;      // 40..240
   uint8_t swing;     // 50..75 (%), delays every second step
@@ -75,14 +82,22 @@ struct Project {
   uint8_t clockOutOff;  // 1 = don't send clock and Start/Stop
   uint8_t theme;        // 0 = glass, 1 = flat, 2 = studio
   uint8_t reserved[27];
+  uint8_t autoCc[kTracks][kLanes];  // bits 0-6 CC number (0 = the lane's default), bit 7 = stepped, not smooth
+  PatternAuto autos[kPatterns];
 };
 
 // Smallest saved project still accepted: the layout before keyRoot.
 constexpr uint32_t kProjectMinSize = 66325;
 
 void loadDefaultProject(Project &p);
-void clearPattern(const Project &p, PatternData &d);  // empty, notes on each track's root
-bool patternEmpty(const PatternData &d);
+void clearPattern(Project &p, int pattern);  // no steps or automation, notes on each track's root
+bool patternEmpty(const Project &p, int pattern);
+
+int laneCc(const Project &p, int track, int lane);  // 74 cutoff and 71 resonance unless changed
+inline bool laneSmooth(const Project &p, int track, int lane) { return !(p.autoCc[track][lane] & 0x80); }
+int nextPoint(const uint8_t *lane, int len, int step);  // steps from `step` to the next point, wrapping; 0 = none
+int autoValue(const uint8_t *lane, int len, int step, bool smooth);  // value in force at a step; -1 = none
+const char *ccName(int cc);  // "cutoff", or nullptr
 uint32_t patternTicks(const PatternData &d);  // duration: the longest track
 int rateTicks(uint8_t rate);                  // engine ticks per step for a rate index
 const char *rateName(uint8_t rate);           // "1/16"
