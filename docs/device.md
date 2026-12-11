@@ -26,7 +26,7 @@ An ESP32-S3 with a 3.5" touch screen on one board, sold bare or in a plastic cas
 | Touch SDA / SCL (address 0x3B) | 4 / 8 |
 | TF card CS / MOSI / SCK / MISO | 10 / 11 / 12 / 13 |
 
-All of these are confirmed by the firmware running on a real board. They live in [`src/board.h`](../src/board.h).
+All of these are confirmed by the firmware running on a real board. They live in [`src/board.h`](https://github.com/justynroberts/glasshopper/blob/main/src/board.h).
 
 ## Things worth knowing
 

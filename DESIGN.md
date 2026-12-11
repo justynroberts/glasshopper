@@ -46,3 +46,12 @@ The owner asked for animation. Everything that moves marks an event, lasts under
 - **Record:** holding play turns the play key solid red with "rec". Red also means mute and "sure?"; yellow means solo; orange marks unsaved edits.
 - **Tracks page:** cells are 47 px tall to fit a row of four modes (select, mute, solo, rename), so several tracks can be muted or soloed with single taps.
 - **Rename:** ten keys across, 45 × 48 px, the one page below the usual 55 × 50 minimum.
+
+## Website (docs/)
+
+GitHub Pages serves `docs/`: `index.html` is hand-written, `guide.md` and `device.md` go through `_layouts/default.html`. No build step.
+
+- **Idea:** the site wears the device's themes. Glass, flat and studio set the page's colours and corner radius as well as every capture.
+- **The tour:** real captures (`site/<theme>/<page>.png`) with buttons over the keys, placed with the firmware's own coordinates from `src/ui.cpp`. If the layout there changes, recapture and update `SPOTS` in `site/tour.js`.
+- **Type:** Barlow Semi Condensed, self-hosted, close to the DIN-like numerals on the pads.
+- **Motion:** the same circle opening as on the device, off with reduced motion.

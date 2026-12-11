@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<!-- MIT License - Copyright (c) fintonlabs.com -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Glasshopper: a touch MIDI sequencer for a 3.5 inch ESP32 screen</title>
+<meta name="description" content="16 tracks, chords, automation and songs on a 3.5 inch touch screen. Open source firmware for the Guition JC3248W535.">
+<meta property="og:title" content="Glasshopper">
+<meta property="og:description" content="A 16-track touch MIDI sequencer for a 3.5 inch ESP32 screen.">
+<meta property="og:image" content="https://justynroberts.github.io/glasshopper/site/glass/pads.png">
+<script src="site/theme.js"></script>
+<link rel="stylesheet" href="site/site.css">
+<link rel="icon" href="site/icon.svg">
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="name" href="./">Glasshopper</a>
+  <nav aria-label="Site"><a href="guide.html">Guide</a><a href="device.html">The board</a><a class="wide" href="https://github.com/justynroberts/glasshopper">GitHub</a></nav>
+  <button class="about-key" id="about-key" type="button" aria-label="About this app" aria-haspopup="dialog"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-5M12 8h.01"/></svg></button>
+</div></header>
+<main>
+<div class="wrap lead">
+  <div>
+    <h1>Glasshopper</h1>
+    <p>A 16-track MIDI sequencer you play with your fingers, on a 3.5 inch ESP32 touch screen. It has no sound of its own: it plays your DAW or synth.</p>
+    <fieldset>
+      <legend>Theme</legend>
+      <div class="themes">
+        <label><input type="radio" name="theme" value="glass">Glass</label>
+        <label><input type="radio" name="theme" value="flat">Flat</label>
+        <label><input type="radio" name="theme" value="studio">Studio</label>
+      </div>
+    </fieldset>
+    <div class="links"><a class="key main" href="#install">Install it</a><a class="key" href="guide.html">Read the guide</a></div>
+  </div>
+  <div>
+    <div class="device"><div class="screen" id="screen" role="group" aria-label="Tour of the device's screens"><img class="pixels" src="site/glass/pads.png" width="480" height="320" alt="Pads page"></div></div>
+    <div class="note"><div id="note" aria-live="polite"></div><button type="button" id="hint">Show what I can tap</button></div>
+  </div>
+</div>
+
+<section id="themes"><div class="wrap">
+  <h2>Three themes</h2>
+  <p>Same firmware, switched from the setup page. Pick one here and this site wears it too.</p>
+  <div class="pages" role="group" aria-label="Page to compare">
+    <button type="button" data-compare="pads" aria-pressed="true">Pads</button>
+    <button type="button" data-compare="notes" aria-pressed="false">Notes</button>
+    <button type="button" data-compare="automate" aria-pressed="false">Automate</button>
+    <button type="button" data-compare="tracks" aria-pressed="false">Tracks</button>
+    <button type="button" data-compare="song" aria-pressed="false">Song</button>
+    <button type="button" data-compare="menu" aria-pressed="false">Menu</button>
+  </div>
+  <div class="trio">
+    <button type="button" data-pick="glass"><img src="site/glass/pads.png" width="480" height="320" alt="Pads page, glass theme"><b>Glass</b><span>Frosted keys over a backdrop in the track's own colour.</span></button>
+    <button type="button" data-pick="flat"><img src="site/flat/pads.png" width="480" height="320" alt="Pads page, flat theme"><b>Flat</b><span>Solid colour on black, with white for whatever is active.</span></button>
+    <button type="button" data-pick="studio"><img src="site/studio/pads.png" width="480" height="320" alt="Pads page, studio theme"><b>Studio</b><span>Mid grey, dark dividers and an amber highlight.</span></button>
+  </div>
+</div></section>
+
+<section><div class="wrap">
+  <h2>What it does</h2>
+  <div class="does">
+    <div><img data-view="notes" src="site/glass/notes.png" width="480" height="320" alt="Notes page with chords" loading="lazy"><h3>Chords that stay in key</h3><p>Up to four notes per step. Set a key and the grid only shows notes that fit.</p></div>
+    <div><img data-view="automate" src="site/glass/automate.png" width="480" height="320" alt="Automation page with a drawn curve" loading="lazy"><h3>Automation by finger</h3><p>Two lanes per track, smooth or stepped. Draw a filter sweep and hear it at once.</p></div>
+    <div><img data-view="step" src="site/glass/step.png" width="480" height="320" alt="Step editor" loading="lazy"><h3>Detail on every step</h3><p>Velocity, length, the chance it plays, and up to four quick repeats.</p></div>
+    <div><img data-view="song" src="site/glass/song.png" width="480" height="320" alt="Song page" loading="lazy"><h3>Patterns into songs</h3><p>Sixteen patterns, queued live or chained in order.</p></div>
+  </div>
+  <ul class="also">
+    <li>Up to 64 steps per track, each track at its own length and speed</li>
+    <li>Records notes from a MIDI keyboard</li>
+    <li>Sends MIDI clock, or follows it</li>
+    <li>Euclidean rhythms, random, shift and double</li>
+    <li>40 steps of undo, and redo</li>
+    <li>Saves by itself, plus 16 projects on a TF card</li>
+  </ul>
+</div></section>
+
+<section><div class="wrap split">
+  <div>
+    <h2>Steady timing</h2>
+    <p>Measured on the board by a test that plays it and times the MIDI coming out.</p>
+    <table>
+      <tr><th scope="row">Sixteenths at 137 bpm</th><td>within 0.3 ms of each other</td></tr>
+      <tr><th scope="row">Clock while the Bluetooth radio searches</th><td>within 0.6 ms</td></tr>
+      <tr><th scope="row">Drawing the pads page</th><td>about 40 ms</td></tr>
+    </table>
+  </div>
+  <div>
+    <h2>Runs on one board</h2>
+    <p>The Guition JC3248W535, sold as a 3.5 inch ESP32-S3 capacitive touch display. Look-alikes won't work; <a href="device.html">the board page</a> says what to check.</p>
+    <table>
+      <tr><th scope="row">Chip</th><td>ESP32-S3, 16 MB flash, 8 MB PSRAM</td></tr>
+      <tr><th scope="row">Screen</th><td>480 × 320, capacitive touch</td></tr>
+      <tr><th scope="row">MIDI</th><td>USB-C, no driver needed. Bluetooth is new and hasn't been tried with a real instrument yet.</td></tr>
+    </table>
+  </div>
+</div></section>
+
+<section id="install"><div class="wrap">
+  <h2>Install</h2>
+  <p>You need <a href="https://platformio.org/install/cli">PlatformIO</a> and a USB-C data cable. The first time, hold BOOT while plugging the board in. After that, updates need no buttons.</p>
+  <pre id="commands"><code>git clone https://github.com/justynroberts/glasshopper.git
+cd glasshopper
+pio run -t upload</code></pre>
+  <button class="key copy" type="button" id="copy">Copy commands</button>
+</div></section>
+</main>
+<footer><div class="wrap">Every screen here was captured from the device. MIT licence. Made by <a href="https://fintonlabs.com">FintonLabs</a>.</div></footer>
+<dialog id="about" aria-labelledby="about-title">
+  <h2 id="about-title">Glasshopper 0.13.0</h2>
+  <p>Made by <a href="https://fintonlabs.com" target="_blank" rel="noopener">FintonLabs</a></p>
+  <p>Icons on the device: Solar by 480 Design, CC BY 4.0. Typeface here: Barlow, SIL Open Font License.</p>
+  <button class="key" type="button" data-close>Close</button>
+</dialog>
+<script src="site/about.js"></script>
+<script src="site/tour.js"></script>
+</body>
+</html>

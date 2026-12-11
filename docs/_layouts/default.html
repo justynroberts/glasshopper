@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<!-- MIT License - Copyright (c) fintonlabs.com -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ page.title }} | Glasshopper</title>
+<script src="site/theme.js"></script>
+<link rel="stylesheet" href="site/site.css">
+<link rel="icon" href="site/icon.svg">
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="name" href="./">Glasshopper</a>
+  <nav aria-label="Site"><a href="guide.html"{% if page.name == "guide.md" %} aria-current="page"{% endif %}>Guide</a><a href="device.html"{% if page.name == "device.md" %} aria-current="page"{% endif %}>The board</a><a class="wide" href="https://github.com/justynroberts/glasshopper">GitHub</a></nav>
+  <button class="about-key" id="about-key" type="button" aria-label="About this app" aria-haspopup="dialog"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-5M12 8h.01"/></svg></button>
+</div></header>
+<main class="wrap doc">
+{{ content | replace: "<table>", "<div class='scroll'><table>" | replace: "</table>", "</table></div>" }}
+</main>
+<dialog id="about" aria-labelledby="about-title">
+  <h2 id="about-title">Glasshopper 0.13.0</h2>
+  <p>Made by <a href="https://fintonlabs.com" target="_blank" rel="noopener">FintonLabs</a></p>
+  <p>Icons on the device: Solar by 480 Design, CC BY 4.0. Typeface here: Barlow, SIL Open Font License.</p>
+  <button class="key" type="button" data-close>Close</button>
+</dialog>
+<script src="site/about.js"></script>
+</body>
+</html>
