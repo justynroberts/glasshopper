@@ -11,6 +11,7 @@
 #include "midi_ble.h"
 #include "midi_out.h"
 #include "pattern.h"
+#include "sdcard.h"
 #include "sequencer.h"
 #include "storage.h"
 #include "touch.h"
@@ -88,6 +89,8 @@ void loop() {
     n += snprintf(text + n, sizeof(text) - n, "req %lu served %lu | stall ui %lu save %lu ms | ble %d sent %lu dropped %lu heap %lu | ", (unsigned long)s_out.debugAt, (unsigned long)millis(), (unsigned long)s_uiMax, (unsigned long)s_saveMax, int(ble::state()),
                   (unsigned long)ble::sent(), (unsigned long)ble::dropped(), (unsigned long)ESP.getFreeHeap());
     s_uiMax = s_saveMax = 0;
+    n += sdcard::debug(text + n, sizeof(text) - n);
+    n += snprintf(text + n, sizeof(text) - n, " | ");
     n += touch::debug(text + n, sizeof(text) - n);
     if (n < int(sizeof(text)) - 80) seq::clockDebug(text + n, sizeof(text) - n);
     s_out.sendText(text);

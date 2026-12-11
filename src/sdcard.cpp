@@ -17,9 +17,22 @@ uint16_t s_used = 0;
 
 // The card is used by the UI and by the autosave task.
 SemaphoreHandle_t s_mutex = xSemaphoreCreateRecursiveMutex();
+uint32_t s_waitMax = 0, s_workMax = 0;  // ms; for the debug report
+char s_workName = '-';
 struct Lock {
-  Lock() { xSemaphoreTakeRecursive(s_mutex, portMAX_DELAY); }
-  ~Lock() { xSemaphoreGiveRecursive(s_mutex); }
+  uint32_t t;
+  char name;
+  explicit Lock(char n) : name(n) {
+    const uint32_t t0 = millis();
+    xSemaphoreTakeRecursive(s_mutex, portMAX_DELAY);
+    t = millis();
+    s_waitMax = max(s_waitMax, t - t0);
+  }
+  ~Lock() {
+    const uint32_t ms = millis() - t;
+    if (ms > s_workMax) s_workMax = ms, s_workName = name;
+    xSemaphoreGiveRecursive(s_mutex);
+  }
 };
 
 void path(int slot, char *out, size_t len) { snprintf(out, len, "/cydsynth/p%02d.cyd", slot + 1); }
@@ -27,8 +40,10 @@ void path(int slot, char *out, size_t len) { snprintf(out, len, "/cydsynth/p%02d
 }  // namespace
 
 bool refresh() {
-  Lock lock;
-  if (s_mounted && SD.cardType() == CARD_NONE) {
+  Lock lock('r');
+  // Ask once whether the card still answers (it may have been pulled out):
+  // otherwise each of the 16 slots below waits for its own timeout.
+  if (s_mounted && (SD.cardType() == CARD_NONE || !SD.exists("/cydsynth"))) {
     SD.end();
     s_mounted = false;
   }
@@ -49,6 +64,13 @@ bool refresh() {
 }
 
 bool mounted() { return s_mounted; }
+
+int debug(char *out, int len) {
+  const int n = snprintf(out, len, "card wait %lu work %lu ms (%c)", (unsigned long)s_waitMax, (unsigned long)s_workMax, s_workName);
+  s_waitMax = s_workMax = 0;
+  s_workName = '-';
+  return n;
+}
 bool slotUsed(int slot) { return s_used & (1u << slot); }
 
 static bool writeFile(const char *name, const Project &p, uint32_t revision) {
@@ -60,7 +82,7 @@ static bool writeFile(const char *name, const Project &p, uint32_t revision) {
 }
 
 bool save(int slot, const Project &p) {
-  Lock lock;
+  Lock lock('s');
   if (!s_mounted) return false;
   char name[24];
   path(slot, name, sizeof(name));
@@ -70,7 +92,7 @@ bool save(int slot, const Project &p) {
 }
 
 bool load(int slot, Project &p) {
-  Lock lock;
+  Lock lock('l');
   if (!s_mounted) return false;
   char name[24];
   path(slot, name, sizeof(name));
@@ -82,12 +104,12 @@ bool load(int slot, Project &p) {
 }
 
 bool saveAuto(int which, const Project &p, uint32_t revision) {
-  Lock lock;
+  Lock lock('a');
   return s_mounted && writeFile(which ? "/cydsynth/auto1.cyd" : "/cydsynth/auto0.cyd", p, revision);
 }
 
 bool loadAuto(int which, Project &p, uint32_t newerThan, uint32_t *revision) {
-  Lock lock;
+  Lock lock('b');
   if (!s_mounted) return false;
   const char *name = which ? "/cydsynth/auto1.cyd" : "/cydsynth/auto0.cyd";
   if (!SD.exists(name)) return false;

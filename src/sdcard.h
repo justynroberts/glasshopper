@@ -10,6 +10,7 @@ constexpr int kSlots = 16;
 
 bool refresh();                 // (re)mount the card and rescan the slots; true if mounted
 bool mounted();
+int debug(char *out, int len);  // longest wait for the card and longest use since the last call; (r)efresh, (s)ave, (l)oad, (a)utosave
 bool slotUsed(int slot);        // slot 0..15
 bool save(int slot, const Project &p);
 bool load(int slot, Project &p);  // p untouched on failure
