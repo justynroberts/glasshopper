@@ -138,6 +138,27 @@ static void blurLine(const uint8_t *src, uint8_t *dst, int n, int stride, int r)
   }
 }
 
+// The same along x, for every row at once: running sums for a whole column,
+// so PSRAM is read in order instead of jumping a column per pixel.
+static void blurColumns(const uint8_t *src, uint8_t *dst, int r) {
+  static uint16_t sum[H];
+  memset(sum, 0, sizeof(sum));
+  auto column = [&](int x) { return src + constrain(x, 0, W - 1) * H; };
+  for (int i = -r; i <= r; ++i) {
+    const uint8_t *c = column(i);
+    for (int k = 0; k < H; ++k) sum[k] += c[k];
+  }
+  const uint32_t scale = 65536 / (2 * r + 1) + 1;
+  for (int x = 0; x < W; ++x) {
+    uint8_t *out = dst + x * H;
+    const uint8_t *in = column(x + r + 1), *gone = column(x - r);
+    for (int k = 0; k < H; ++k) {
+      out[k] = uint8_t(sum[k] * scale >> 16);
+      sum[k] = uint16_t(sum[k] + in[k] - gone[k]);
+    }
+  }
+}
+
 // Gentle backdrop: two soft colour fields on near-black, faint concentric
 // rings spreading from the top-left (like a speaker cone), and a fine dot
 // grid. The rings and dots exist so the frosted glass visibly blurs
@@ -205,8 +226,8 @@ static bool buildShape() {
   for (int x = 0; x < W; ++x) {
     for (int k = 0; k < H; ++k) {
       const int y = H - 1 - k;
-      const float d1 = ((x - x1) * (x - x1) + (y - y1) * (y - y1)) / (r1 * r1);
-      const float d2 = ((x - x2) * (x - x2) + (y - y2) * (y - y2)) / (r2 * r2);
+      const float d1 = ((x - x1) * (x - x1) + (y - y1) * (y - y1)) * (1.f / (r1 * r1));
+      const float d2 = ((x - x2) * (x - x2) + (y - y2) * (y - y2)) * (1.f / (r2 * r2));
       const int dr = int(sqrtf((x - rx) * (x - rx) + (y - ry) * (y - ry)) * 4.f);
       Shape &p = shape[x * H + k];
       p.field1 = d1 < 1 ? uint8_t((1 - d1) * (1 - d1) * 255.f + 0.5f) : 0;
@@ -217,7 +238,7 @@ static bool buildShape() {
   // Two box-blur passes per axis approximate a Gaussian of about 10 px.
   for (int pass = 0; pass < 2; ++pass) {
     for (int x = 0; x < W; ++x) blurLine(a + x * H, b + x * H, H, 1, 7);
-    for (int j = 0; j < H; ++j) blurLine(b + j, a + j, W, H, 7);
+    blurColumns(b, a, 7);
   }
   for (int i = 0; i < W * H; ++i) shape[i].soft = a[i];
   heap_caps_free(a);

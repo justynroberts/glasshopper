@@ -68,6 +68,7 @@ static uint32_t s_uiMax = 0, s_saveMax = 0;  // longest stalls of the main loop 
 void loop() {
   const uint32_t t0 = millis();
   ui::update();  // MIDI input is polled by the sequencer task
+  const uint32_t t1 = millis();
   uint8_t mode, track;
   uint8_t percent;
   if (s_out.takeFreeze(percent)) ui::freeze(percent > 100 ? -1 : percent);
@@ -99,11 +100,11 @@ void loop() {
   if (s_out.takeScreenshotRequest()) {
     s_out.sendScreenshot(display::shown(), board::SCREEN_W, board::SCREEN_H);
   }
-  const uint32_t t1 = millis();
+  const uint32_t t3 = millis();
   storage::service(*s_project, seq::playing());
   const uint32_t t2 = millis();
   s_uiMax = max(s_uiMax, t1 - t0);
-  s_saveMax = max(s_saveMax, t2 - t1);
+  s_saveMax = max(s_saveMax, t2 - t3);
   ble::service(seq::playing());
   delay(1);  // let lower-priority tasks on this core run
 }
