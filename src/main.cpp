@@ -55,7 +55,7 @@ void loop() {
     for (int i = 0; i < 16; ++i) n += snprintf(text + n, sizeof(text) - n, " %lu", (unsigned long)s_out.cinCount[i]);
     n += snprintf(text + n, sizeof(text) - n, " | rt");
     for (int i = 0; i < 8; ++i) n += snprintf(text + n, sizeof(text) - n, " %lu", (unsigned long)s_out.realtimeCount[i]);
-    n += snprintf(text + n, sizeof(text) - n, " | ");
+    n += snprintf(text + n, sizeof(text) - n, " | draw %lu ms | ", (unsigned long)ui::drawMs());
     seq::clockDebug(text + n, sizeof(text) - n);
     s_out.sendText(text);
   }

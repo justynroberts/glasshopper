@@ -14,7 +14,7 @@ Current state: 16 tracks × 16 patterns, up to 64 steps per track with a per-tra
 pio run                                  # build (env jc3248w535)
 pio run -t upload                        # flash over USB MIDI, no buttons (see below)
 PLATFORMIO_BUILD_FLAGS=-DSELFTEST pio run -t upload   # sends C4 every second, for testing MIDI
-.venv/bin/python tools/screenshot.py out.png [view track]  # grab the screen over MIDI (view: 0 pads, 1 notes, 2 velocity, 3 track, 4 song, 5 files, 6 tracks, 7 setup, 8 key, 9 step, 10 tools; add 64 to track for the flat theme, 32 for glass)
+.venv/bin/python tools/screenshot.py out.png [view track]  # grab the screen over MIDI (view: 0 pads, 1 notes, 2 velocity, 3 track, 4 song, 5 files, 6 tracks, 7 setup, 8 key, 9 step, 10 tools, 11 tempo panel; add 64 to track for the flat theme, 32 for glass)
 python3 tools/gen_icons.py <iconify solar icons.json> > src/icons.h   # after changing the icon list
 pio run -e diag -t upload --upload-port /dev/cu.usbmodemXXXX   # USB-Serial/JTAG build with Serial logs, no MIDI
 ```
@@ -52,6 +52,9 @@ The Homebrew `esptool` is broken (dead Python path). Use PlatformIO's bundled on
 ## UI rules
 
 - Touch targets: at least about 55×50 px. Knob rows answer anywhere in their column; strips of small cells are display-only. Hold (450 ms) opens detail editors, and the hold shows a filling bar.
+- A tap must never change a value by itself. Tapping a knob opens the value panel (`V_VALUE`: -1/+1 and larger steps, hold to repeat, reset, done); only a drag of more than 14 px changes it in place. Tempo always opens the panel, so a finger that slides off it can't reach another control.
+- The touch panel drops single reads mid-touch. `ui::update` counts a lift only after 30 ms and two empty reads, and touches are ignored for 250 ms after the value panel opens or closes.
+- Call `seq::setBpm` only when the tempo really changes: it restarts the engine timer.
 - Big edits (clear, paste, random, euclid, shift, double) call `snapshot()` first so **undo** can restore them, and confirm with a `toast()`.
 - `Step::flags` packs on, repeats and chance; use the helpers in `pattern.h`, never the raw byte.
 

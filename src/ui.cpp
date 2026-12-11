@@ -17,7 +17,7 @@ using gfx::RGB;
 namespace ui {
 namespace {
 
-const char *kVersion = "0.9.0";
+const char *kVersion = "0.9.1";
 
 // ---- Colour ------------------------------------------------------------------
 // Every track has its own hue (OP-Z style); it tints the backdrop, lit pads
@@ -46,6 +46,8 @@ const uint8_t *kFontSmall = u8g2_font_spleen6x12_mr;
 const uint8_t *kFontMid = u8g2_font_spleen8x16_mr;
 const uint8_t *kFontLarge = u8g2_font_spleen12x24_mr;
 const uint8_t *kFontBig = u8g2_font_spleen16x32_mn;
+const uint8_t *kFontValue = u8g2_font_logisoso42_tn;   // value panel: plain numbers
+const uint8_t *kFontValueText = u8g2_font_spleen16x32_mr;  // value panel: note names, units
 const uint8_t *kFontPad = u8g2_font_logisoso26_tn;  // bold numerals on pads and page keys
 
 // ---- Layout (480 x 320) -------------------------------------------------------
@@ -66,7 +68,7 @@ const Rect kChip{138, 4, 84, 50};
 constexpr int kBodyY = 60;
 constexpr int kBodyH = 256;
 
-enum View : uint8_t { V_PADS, V_NOTES, V_VEL, V_TRACK, V_SONG, V_FILES, V_TRACKS, V_INFO, V_KEY, V_STEP, V_TOOLS };
+enum View : uint8_t { V_PADS, V_NOTES, V_VEL, V_TRACK, V_SONG, V_FILES, V_TRACKS, V_INFO, V_KEY, V_STEP, V_TOOLS, V_VALUE };
 constexpr int kTabs = 6;
 const Icon *kTabIcons[kTabs] = {&kIcon_steps, &kIcon_notes, &kIcon_velocity, &kIcon_track, &kIcon_song, &kIcon_sd};
 Rect tabRect(int i) { return {int16_t(226 + i * 42), 4, 39, 50}; }
@@ -154,6 +156,19 @@ const Rect kToolRandom{262, 140, 104, 96}, kToolDouble{372, 140, 104, 96};
 Rect toolKeyRect(int i) { return {int16_t(6 + i * 118), 246, 112, 70}; }
 enum ToolKey : uint8_t { TK_LEFT, TK_RIGHT, TK_UNDO, TK_DONE };
 
+// Value panel: one value, nothing else under the finger. Tempo always opens it;
+// tapping any knob does too (a tap never changes a value by itself).
+const Rect kValMinus{6, kBodyY, 112, 120}, kValBox{124, kBodyY, 232, 120}, kValPlus{362, kBodyY, 112, 120};
+Rect valKeyRect(int i, int n) {
+  const int w = (468 - (n - 1) * 6) / n;
+  return {int16_t(6 + i * (w + 6)), 188, int16_t(w), 128};
+}
+
+constexpr int kKnobTop = kBodyY + 12;  // dead band between the top bar and the knobs
+constexpr int kDragStart = 14;         // px before a press on a knob counts as a drag
+constexpr uint32_t kGuardMs = 250;     // touches ignored just after the value panel opens or closes
+constexpr uint32_t kReleaseMs = 30;    // no touch for this long (and at least two reads) counts as lifting off
+
 constexpr uint32_t kFollowDelayMs = 4000;  // playhead page-follow resumes after this
 
 // ---- State -------------------------------------------------------------------
@@ -185,12 +200,20 @@ int s_eucHits = 4, s_eucRot = 0;
 PatternData s_undo;  // one level: the pattern before the last big edit
 int s_undoPat = -1;
 char s_toast[32] = "";
+Field s_valField = F_BPM;  // value panel: what it edits, its value on opening, the view behind it
+int s_valStart = 0;
+View s_valReturn = V_PADS;
+bool s_snapPending = false;  // take an undo snapshot before the next rebuild of the steps
+uint32_t s_guardUntil = 0;
+uint32_t s_drawMs = 0;  // how long the last redraw took (debug report)
+uint32_t s_taps[8];  // tap tempo
+int s_tapCount = 0;
 touch::Point s_injectPoint{};
 bool s_injected = false, s_injectRelease = false;
 uint32_t s_toastAt = 0;
 constexpr uint32_t kToastMs = 1300, kHoldMs = 450;
 
-enum Target : uint8_t { T_NONE, T_FIELD, T_PADS, T_GRID, T_KEYS, T_VEL, T_TRACKCELL, T_CHAIN, T_OTHER };
+enum Target : uint8_t { T_NONE, T_FIELD, T_PADS, T_GRID, T_KEYS, T_VEL, T_TRACKCELL, T_CHAIN, T_NUDGE, T_OTHER };
 struct Press {
   bool active = false;
   Target target = T_NONE;
@@ -203,7 +226,6 @@ struct Press {
   bool paintOn = false;
   bool longDone = false;
   int last = -1;
-  int cx = 0;  // centre of the touched control: a tap left of it steps down, right steps up
 } s_press;
 
 void applyTheme();
@@ -281,6 +303,12 @@ void snapshot() {
 Step &editStep() { return P->patterns[s_pat].tracks[s_sel].steps[s_stepIdx]; }
 
 // ---- Value model -------------------------------------------------------------
+// The tools page's dials rewrite the track's steps, so they need an undo snapshot.
+bool rebuildsSteps(Field f) {
+  return f == F_EHITS || f == F_EROT ||
+         (f == F_LEN && (s_view == V_TOOLS || (s_view == V_VALUE && s_valReturn == V_TOOLS)));
+}
+
 int getValue(Field f) {
   const TrackConfig &t = cfg();
   const TrackSeq &q = part();
@@ -307,6 +335,11 @@ void setValue(Field f, int v) {
   TrackConfig &t = cfg();
   TrackSeq &q = part();
   const int old = getValue(f);
+  if (v == old) return;
+  if (s_snapPending && rebuildsSteps(f)) {
+    snapshot();
+    s_snapPending = false;
+  }
   switch (f) {
     case F_CH: t.channel = constrain(v, 1, 16); break;
     case F_PGM: t.program = v < 0 ? kNoProgram : uint8_t(constrain(v, 0, 127)); break;
@@ -329,7 +362,7 @@ void setValue(Field f, int v) {
     case F_SWING: P->swing = constrain(v, 50, 75); break;
     case F_BPM:
       P->bpm = constrain(v, 40, 240);
-      seq::setBpm(P->bpm);
+      if (P->bpm != old) seq::setBpm(P->bpm);  // restarts the engine timer, so only on a real change
       break;
     case F_SNOTE: editStep().note = constrain(v, 0, 127); break;
     case F_SVEL: editStep().vel = constrain(v, 1, 127); break;
@@ -341,7 +374,7 @@ void setValue(Field f, int v) {
     default: return;
   }
   if (getValue(f) == old) return;
-  if (f == F_EHITS || f == F_EROT || (f == F_LEN && s_view == V_TOOLS)) {
+  if (rebuildsSteps(f)) {
     // Euclid: spread the hits as evenly as possible over the track, rotated.
     const int len = q.length;
     s_eucHits = min(s_eucHits, len);
@@ -362,6 +395,19 @@ void setValue(Field f, int v) {
   if (seq::playing()) return;
   if (f == F_NOTE) seq::preview(t.channel, t.note, 100);
   if (f == F_SNOTE || f == F_SVEL) seq::preview(t.channel, editStep().note, editStep().vel);
+}
+
+// Larger step for the value panel's outer keys; 0 = none.
+int bigStep(Field f) {
+  switch (f) {
+    case F_BPM: case F_PGM: case F_SVEL: return 10;
+    case F_NOTE: case F_SNOTE: return 12;  // an octave
+    case F_LEN: return 16;                 // a bar
+    case F_SWING: return 5;
+    case F_SGATE: return 6;
+    case F_EHITS: case F_EROT: return 4;
+    default: return 0;
+  }
 }
 
 // Pixels of drag per unit; right or up increases.
@@ -395,8 +441,9 @@ void drawTopBar() {
   gfx::iconCentered(playing ? kIcon_stop : kIcon_play, kPlay.cx() + (playing ? 0 : 1), kPlay.cy(),
                     playing ? gfx::kInk : gfx::kWhite);
 
-  const bool tempoActive = s_press.active && s_press.field == F_BPM;
-  gfx::glass(kTempo.x, kTempo.y, kTempo.w, kTempo.h, 14, tempoActive ? 50 : 22);
+  const bool tempoActive = s_view == V_VALUE && s_valField == F_BPM;
+  if (tempoActive) gfx::fill(kTempo.x, kTempo.y, kTempo.w, kTempo.h, 14, kHi, 235);
+  else gfx::glass(kTempo.x, kTempo.y, kTempo.w, kTempo.h, 14);
   char buf[16];
   if (P->clockExt) {  // following MIDI clock: show the incoming tempo
     const uint16_t ext = seq::externalBpm();
@@ -405,12 +452,13 @@ void drawTopBar() {
   } else {
     snprintf(buf, sizeof(buf), "%d", P->bpm);
   }
-  gfx::text(kTempo.x + 6, kTempo.y + 38, buf, gfx::kWhite, kFontBig);
+  gfx::text(kTempo.x + 6, kTempo.y + 38, buf, tempoActive ? gfx::kInk : gfx::kWhite, kFontBig);
   gfx::text(kTempo.x + 6 + int(strlen(buf)) * 16 + 2, kTempo.y + 38, P->clockExt ? "ext" : "bpm",
-            P->clockExt ? kHi : gfx::kGrey, kFontTiny);
+            tempoActive ? gfx::kInk : (P->clockExt ? kHi : gfx::kGrey), kFontTiny);
 
   const TrackConfig &t = cfg();
-  const bool chipActive = s_view == V_TRACKS;
+  const View shown = s_view == V_VALUE ? s_valReturn : s_view;  // the panel sits over this view
+  const bool chipActive = shown == V_TRACKS;
   if (chipActive) gfx::fill(kChip.x, kChip.y, kChip.w, kChip.h, 14, kHi, 235);
   else gfx::glass(kChip.x, kChip.y, kChip.w, kChip.h, 14);
   const RGB fg = chipActive ? gfx::kInk : gfx::kWhite;
@@ -421,8 +469,8 @@ void drawTopBar() {
 
   for (int i = 0; i < kTabs; ++i) {
     const Rect r = tabRect(i);
-    const bool active = s_view == i || ((s_view == V_KEY || s_view == V_TOOLS) && i == V_TRACK) ||
-                        (s_view == V_STEP && i == s_returnView);
+    const bool active = shown == i || ((shown == V_KEY || shown == V_TOOLS) && i == V_TRACK) ||
+                        (shown == V_STEP && i == s_returnView);
     if (active) gfx::fill(r.x, r.y, r.w, r.h, 14, kHi, 235);
     else gfx::glass(r.x, r.y, r.w, r.h, 14);
     gfx::iconCentered(*kTabIcons[i], r.cx(), r.cy(), active ? gfx::kInk : gfx::kWhite);
@@ -918,6 +966,79 @@ void drawFiles() {
   gfx::text(r.x + 42, r.cy() + 5, "setup", gfx::kWhite, kFontMid);
 }
 
+KnobDef valueDef(Field f) {
+  for (const KnobDef &k : kTrackKnobs) if (k.field == f) return k;
+  for (const KnobDef &k : kStepKnobs) if (k.field == f) return k;
+  if (f == F_EHITS) return {f, "hits", &kIcon_euclid, kGreen};
+  if (f == F_EROT) return {f, "rotate", &kIcon_euclid, kBlue};
+  return {F_BPM, "tempo", &kIcon_tempo, gfx::kWhite};
+}
+
+void valueRange(Field f, int &lo, int &hi) {
+  lo = 0, hi = 127;
+  switch (f) {
+    case F_BPM: lo = 40, hi = 240; break;
+    case F_CH: lo = 1, hi = 16; break;
+    case F_LEN: lo = 1, hi = kSteps; break;
+    case F_RATE: hi = 3; break;
+    case F_SWING: lo = 50, hi = 75; break;
+    case F_SVEL: lo = 1; break;
+    case F_SGATE: lo = 1, hi = 96; break;
+    case F_SCHANCE: hi = 7; break;
+    case F_SREP: lo = 1, hi = 4; break;
+    case F_EHITS: hi = part().length; break;
+    case F_EROT: hi = max(1, part().length - 1); break;
+    default: break;
+  }
+}
+
+void drawValue() {
+  const Field f = s_valField;
+  const KnobDef k = valueDef(f);
+  const int v = getValue(f);
+  char buf[16];
+  bool plain = false;  // digits only: use the tall numerals
+  switch (f) {
+    case F_PGM: plain = v >= 0; snprintf(buf, sizeof(buf), v < 0 ? "off" : "%d", v + 1); break;
+    case F_NOTE: case F_SNOTE: noteName(uint8_t(v), buf, sizeof(buf)); break;
+    case F_RATE: snprintf(buf, sizeof(buf), "%s", rateName(v)); break;
+    case F_SWING: snprintf(buf, sizeof(buf), "%d%%", v); break;
+    case F_SGATE: snprintf(buf, sizeof(buf), "%d%%", v * 100 / kTicksPer16th); break;
+    case F_SCHANCE: snprintf(buf, sizeof(buf), "%d%%", chancePercent(7 - v)); break;
+    case F_SREP: snprintf(buf, sizeof(buf), "%dx", v); break;
+    default: plain = true; snprintf(buf, sizeof(buf), "%d", v); break;
+  }
+  const bool dragging = s_press.active && s_press.target == T_FIELD && s_press.dragged;
+  gfx::glass(kValBox.x, kValBox.y, kValBox.w, kValBox.h, 16, dragging ? 50 : 22);
+  gfx::textCentered(kValBox.cx(), kValBox.y + 22, f == F_BPM ? "tempo, bpm" : k.name, gfx::kGrey, kFontMid, 8);
+  gfx::textBoxCentered(kValBox.cx(), kValBox.y + 62, buf, gfx::kWhite, plain ? kFontValue : kFontValueText, false);
+  int lo, hi;
+  valueRange(f, lo, hi);
+  const int w = kValBox.w - 32;
+  gfx::fill(kValBox.x + 16, kValBox.y + 102, w, 4, 2, gfx::kWhite, 40);
+  const int lit = w * constrain(v - lo, 0, hi - lo) / max(1, hi - lo);
+  if (lit > 0) gfx::fill(kValBox.x + 16, kValBox.y + 102, lit, 4, 2, k.color, 255);
+
+  const bool held = s_press.active && s_press.target == T_NUDGE;
+  auto key = [&](const Rect &r, int step) {
+    const bool on = held && s_press.index == step;
+    if (on) gfx::fill(r.x, r.y, r.w, r.h, 16, kHi, 235);
+    else gfx::glass(r.x, r.y, r.w, r.h, 16);
+    snprintf(buf, sizeof(buf), "%+d", step);
+    gfx::textBoxCentered(r.cx(), r.cy(), buf, on ? gfx::kInk : gfx::kWhite, kFontValueText, false);
+  };
+  key(kValMinus, -1);
+  key(kValPlus, 1);
+  const int big = bigStep(f), n = big ? 4 : 2, mid = big ? 1 : 0;
+  if (big) {
+    key(valKeyRect(0, n), -big);
+    key(valKeyRect(3, n), big);
+  }
+  if (f == F_BPM) drawBigKey(valKeyRect(mid, n), kIcon_add, "tap", false, gfx::kWhite);
+  else drawBigKey(valKeyRect(mid, n), kIcon_undo, "reset", false, gfx::kWhite, v != s_valStart);
+  drawBigKey(valKeyRect(mid + 1, n), kIcon_steps, "done", true, gfx::kWhite);
+}
+
 void drawInfo() {
   gfx::glass(kDialog.x, kDialog.y, kDialog.w, kDialog.h, 20, 34, 60, 140);
   gfx::iconCentered(kIcon_info, kDialog.x + 28, kDialog.y + 30, gfx::kWhite);
@@ -980,6 +1101,7 @@ void draw() {
       case V_TOOLS: drawTools(); break;
       case V_FILES: drawFiles(); break;
       case V_TRACKS: drawTracks(); break;
+      case V_VALUE: drawValue(); break;
       default: break;
     }
     if (usesPages(s_view)) drawPages();
@@ -1017,6 +1139,34 @@ void openView(View v) {
   s_view = v;
   s_armedAt = 0;
   s_dirty = true;
+}
+
+void openValue(Field f) {
+  if (s_view != V_VALUE) s_valReturn = s_view;
+  s_valField = f;
+  s_valStart = getValue(f);
+  s_tapCount = 0;
+  s_armedAt = 0;
+  s_view = V_VALUE;
+  s_dirty = true;
+}
+
+void closeValue() {
+  s_guardUntil = millis() + kGuardMs;  // a bounce must not land on what is behind the panel
+  openView(s_valReturn);
+}
+
+// Tap tempo: the average over the last few taps; a 2 s pause starts again.
+void tapTempo(uint32_t now) {
+  if (s_tapCount && now - s_taps[s_tapCount - 1] > 2000) s_tapCount = 0;
+  if (s_tapCount == 8) {
+    memmove(&s_taps[0], &s_taps[1], sizeof(uint32_t) * 7);
+    s_tapCount = 7;
+  }
+  s_taps[s_tapCount++] = now;
+  if (s_tapCount < 3) return;
+  const uint32_t span = s_taps[s_tapCount - 1] - s_taps[0];
+  if (span) setValue(F_BPM, int((60000UL * (s_tapCount - 1) + span / 2) / span));
 }
 
 void padTouched(int k, bool first) {
@@ -1091,12 +1241,11 @@ void velTouched(int x, int y) {
 // Knob rows: the whole column above the keys belongs to its knob.
 int knobColumn(int x, int n) { return constrain(x * n / 480, 0, n - 1); }
 
-void startField(Field f, int cx) {
+void startField(Field f) {
   s_press.target = T_FIELD;
   s_press.field = f;
-  s_press.cx = cx;
   s_press.startValue = getValue(f);
-  if (f == F_EHITS || f == F_EROT || (f == F_LEN && s_view == V_TOOLS)) snapshot();
+  if (s_view != V_VALUE) s_snapPending = rebuildsSteps(f);
   s_dirty = true;
 }
 
@@ -1135,10 +1284,11 @@ void undo() {
 }
 
 void stepPress(const touch::Point &p) {
+  if (p.y < kKnobTop) return;
   if (p.y < kStepStripY - 6) {
     const int k = knobColumn(p.x, 5);
     if (k == 0 && cfg().type == TrackType::Drum) return;  // drum notes follow the track's sound
-    startField(kStepKnobs[k].field, knobCx(k, 5));
+    startField(kStepKnobs[k].field);
     return;
   }
   const int len = part().length;
@@ -1164,7 +1314,7 @@ void toolsPress(const touch::Point &p) {
   if (p.y >= 136 && p.y < 240 && p.x < 254) {
     const int k = constrain((p.x - 2) / 84, 0, 2);
     const Field f[3] = {F_LEN, F_EHITS, F_EROT};
-    startField(f[k], toolKnobCx(k));
+    startField(f[k]);
     return;
   }
   if (kToolRandom.hit(p.x, p.y, 3)) {
@@ -1218,6 +1368,39 @@ void toolsPress(const touch::Point &p) {
       case TK_DONE: openView(V_TRACK); break;
     }
   }
+}
+
+void valuePress(const touch::Point &p, uint32_t now) {
+  const Field f = s_valField;
+  auto nudge = [&](int step) {
+    s_press.target = T_NUDGE;
+    s_press.field = f;
+    s_press.index = step;
+    s_press.startValue = getValue(f);
+    setValue(f, getValue(f) + step);
+    s_dirty = true;
+  };
+  if (kValMinus.hit(p.x, p.y, 3)) return nudge(-1);
+  if (kValPlus.hit(p.x, p.y, 3)) return nudge(1);
+  if (kValBox.hit(p.x, p.y)) return startField(f);
+  const int big = bigStep(f), n = big ? 4 : 2, mid = big ? 1 : 0;
+  if (big && valKeyRect(0, n).hit(p.x, p.y, 3)) return nudge(-big);
+  if (big && valKeyRect(3, n).hit(p.x, p.y, 3)) return nudge(big);
+  if (valKeyRect(mid + 1, n).hit(p.x, p.y, 3)) return closeValue();
+  if (!valKeyRect(mid, n).hit(p.x, p.y, 3)) return;
+  if (f == F_BPM) {
+    tapTempo(now);
+  } else if (rebuildsSteps(f)) {  // put the original steps back, not a fresh spread
+    if (!s_snapPending) {
+      undo();
+      s_snapPending = true;
+    }
+    if (f == F_EHITS) s_eucHits = s_valStart;
+    if (f == F_EROT) s_eucRot = s_valStart;
+  } else {
+    setValue(f, s_valStart);
+  }
+  s_dirty = true;
 }
 
 void songPress(const touch::Point &p, uint32_t now) {
@@ -1386,11 +1569,19 @@ void beginPress(const touch::Point &p) {
       else seq::play(s_pat, s_chainSel);
       s_dirty = true;
     } else if (kTempo.hit(p.x, p.y, 2)) {
-      if (!P->clockExt) startField(F_BPM, kTempo.cx());
+      if (P->clockExt) {
+        toast("tempo follows clock");
+      } else if (s_view == V_VALUE && s_valField == F_BPM) {
+        closeValue();
+      } else {  // opens at once, so a finger that slides off finds nothing else to change
+        openValue(F_BPM);
+        startField(F_BPM);
+      }
     } else if (kChip.hit(p.x, p.y, 2)) {
+      const View from = s_view == V_VALUE ? s_valReturn : s_view;
       if (s_view == V_TRACKS) openView(s_returnView);
       else {
-        s_returnView = s_view;
+        if (from != V_TRACKS) s_returnView = from;
         openView(V_TRACKS);
       }
     } else {
@@ -1434,9 +1625,10 @@ void beginPress(const touch::Point &p) {
       velTouched(p.x, p.y);
       break;
     case V_TRACK: {
+      if (p.y < kKnobTop) break;
       if (p.y < keyRect(0).y - 4) {
         const int k = knobColumn(p.x, 6);
-        startField(kTrackKnobs[k].field, knobCx(k, 6));
+        startField(kTrackKnobs[k].field);
         break;
       }
       for (int k = 0; k < kKeyCount; ++k) {
@@ -1482,6 +1674,9 @@ void beginPress(const touch::Point &p) {
       break;
     case V_TOOLS:
       toolsPress(p);
+      break;
+    case V_VALUE:
+      valuePress(p, now);
       break;
     case V_TRACKS:
       for (int i = 0; i < kTracks; ++i) {
@@ -1583,9 +1778,22 @@ void movePress(const touch::Point &p) {
       break;
     }
     case T_FIELD: {
+      if (!s_press.dragged && abs((p.x - s_press.x0) - (p.y - s_press.y0)) > kDragStart) {
+        s_press.dragged = true;  // count from here, so the value doesn't jump
+        s_press.x0 = p.x;
+        s_press.y0 = p.y;
+      }
       const int delta = (p.x - s_press.x0) - (p.y - s_press.y0);
-      if (!s_press.dragged && abs(delta) > 10) s_press.dragged = true;
       if (s_press.dragged) setValue(s_press.field, s_press.startValue + delta / dragScale(s_press.field));
+      break;
+    }
+    case T_NUDGE: {  // hold to repeat, at a steady rate however long a redraw takes
+      int steps = 0;
+      while (millis() - s_press.t0 > 400) {
+        s_press.t0 += 80;
+        steps++;
+      }
+      if (steps) setValue(s_press.field, getValue(s_press.field) + steps * s_press.index);
       break;
     }
     case T_CHAIN: {
@@ -1615,12 +1823,11 @@ void movePress(const touch::Point &p) {
 void endPress() {
   switch (s_press.target) {
     case T_FIELD:
-      if (!s_press.dragged) {
-        const Field f = s_press.field;
-        if (f == F_EHITS || f == F_EROT || (f == F_LEN && s_view == V_TOOLS)) snapshot();
-        setValue(f, getValue(f) + (s_press.x0 < s_press.cx ? -1 : 1));
-      }
-      if (s_press.field == F_PGM && cfg().program != kNoProgram && !seq::playing()) sendProgramNow();
+      if (!s_press.dragged && s_view != V_VALUE) openValue(s_press.field);  // a tap never changes the value
+      if (s_view == V_VALUE) s_guardUntil = millis() + kGuardMs;
+      [[fallthrough]];
+    case T_NUDGE:
+      if (s_press.field == F_PGM && getValue(F_PGM) != s_press.startValue && !seq::playing()) sendProgramNow();
       break;
     case T_KEYS:
       if (!s_press.dragged) {
@@ -1655,7 +1862,7 @@ void endPress() {
 // While playing, pages follow the playhead unless the screen was touched recently.
 void followPlayhead(uint32_t now) {
   if (!seq::playing() || s_press.active || now - s_lastTouch < kFollowDelayMs) return;
-  if (P->songMode) {  // the editor follows the song
+  if (P->songMode && !(s_view == V_VALUE && s_valField != F_BPM)) {  // the editor follows the song
     const int e = seq::chainPosition();
     if (e != s_chainSel && e < P->chainLen) {
       s_chainSel = e;
@@ -1712,7 +1919,8 @@ void show(uint8_t view, uint8_t track) {
     track &= 0x1F;
   }
   selectTrack(track);
-  if (view <= V_TOOLS) openView(View(view));
+  if (view == V_VALUE) openValue(F_BPM);
+  else if (view <= V_TOOLS) openView(View(view));
   draw();
 }
 
@@ -1728,6 +1936,8 @@ void injectTouch(int16_t x, int16_t y, bool down) {
 void update() {
   static uint32_t lastPoll = 0;
   static bool wasDown = false;
+  static int emptyReads = 0;
+  static uint32_t emptySince = 0;
   const uint32_t now = millis();
 
   if (s_injectRelease) {  // deliver an injected release once, even between polls
@@ -1739,10 +1949,19 @@ void update() {
     lastPoll = now;
     touch::Point p = touch::read();
     if (s_injected) p = s_injectPoint;  // test hook: a touch from SysEx 07
-    if (p.down && !wasDown) beginPress(p);
-    else if (p.down && s_press.active) movePress(p);
-    else if (!p.down && wasDown && s_press.active) endPress();
-    wasDown = p.down;
+    // The panel drops single reads mid-touch. Counted as lift and press again,
+    // a drag that had wandered would grab whatever it was over.
+    if (p.down) emptyReads = 0;
+    else if (emptyReads++ == 0) emptySince = now;
+    if (p.down && !wasDown) {
+      if (int32_t(now - s_guardUntil) >= 0) beginPress(p);  // else ignored until the finger lifts
+      wasDown = true;
+    } else if (p.down && s_press.active) {
+      movePress(p);
+    } else if (wasDown && emptyReads >= 2 && now - emptySince >= kReleaseMs) {
+      if (s_press.active) endPress();
+      wasDown = false;
+    }
   }
 
   if (s_toast[0] && now - s_toastAt >= kToastMs) {
@@ -1772,7 +1991,10 @@ void update() {
   if (s_dirty) {
     s_dirty = false;
     draw();
+    s_drawMs = millis() - now;
   }
 }
+
+uint32_t drawMs() { return s_drawMs; }
 
 }  // namespace ui

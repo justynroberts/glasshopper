@@ -18,3 +18,7 @@
 - **Glass** (default): blurred ring backdrop, frosted panels, 16 track hues, green highlight (#30D158).
 - **Flat** (setup > theme): matte near-black (#121213) with a 16 px dot grid, solid panels with a 1 px edge, corners capped at 4 px, eight solid track colours (orange, blue, green, yellow, red, violet, cyan, pink), white highlight with ink text. Inspired by hardware-instrument screens; no blur, glow or gradients.
 - **Studio** (setup > theme, third): neutral mid-grey (#2C2C2C), no backdrop pattern, panels outlined in dark divider lines, corners capped at 2 px, muted pastel track colours (saturation 0.5), amber highlight (#FFA82E). In the spirit of a DAW's dark mode, not a copy of any one product.
+
+## Value panel (0.9.1)
+
+One value fills the view below the top bar: the number in 42 px Logisoso numerals (note names and units in 16x32 Spleen) over a thin range bar, with 112 px keys either side. Tempo has "tap"; every other value has "reset", which goes back to what it was when the panel opened. "Done" is the only white key.
