@@ -167,7 +167,6 @@ Rect valKeyRect(int i, int n) {
 constexpr int kKnobTop = kBodyY + 12;  // dead band between the top bar and the knobs
 constexpr int kDragStart = 14;         // px before a press on a knob counts as a drag
 constexpr uint32_t kGuardMs = 250;     // touches ignored just after the value panel opens or closes
-constexpr uint32_t kReleaseMs = 30;    // no touch for this long (and at least two reads) counts as lifting off
 
 constexpr uint32_t kFollowDelayMs = 4000;  // playhead page-follow resumes after this
 
@@ -205,11 +204,11 @@ int s_valStart = 0;
 View s_valReturn = V_PADS;
 bool s_snapPending = false;  // take an undo snapshot before the next rebuild of the steps
 uint32_t s_guardUntil = 0;
+uint32_t s_phase[4];    // microseconds: backdrop copy, top bar, all drawing, push to the panel
 uint32_t s_drawMs = 0;  // how long the last redraw took (debug report)
 uint32_t s_taps[8];  // tap tempo
 int s_tapCount = 0;
-touch::Point s_injectPoint{};
-bool s_injected = false, s_injectRelease = false;
+uint32_t s_evT = 0;  // when the touch being handled happened
 uint32_t s_toastAt = 0;
 constexpr uint32_t kToastMs = 1300, kHoldMs = 450;
 
@@ -1085,11 +1084,14 @@ void draw() {
     gfx::renderBackground(trackColor());
     s_bgTrack = s_sel;
   }
+  const uint32_t t0 = micros();
   gfx::beginFrame();
+  const uint32_t t1 = micros();
   if (s_view == V_INFO) {
     drawInfo();
   } else {
     drawTopBar();
+    s_phase[1] = micros() - t1;
     switch (s_view) {
       case V_PADS: drawPads(); break;
       case V_NOTES: drawNotes(); break;
@@ -1112,7 +1114,11 @@ void draw() {
     gfx::fill(240 - w / 2, 262, w, 44, 14, gfx::kWhite, 18);
     gfx::textCentered(240, 289, s_toast, gfx::kWhite, kFontMid, 8);
   }
+  const uint32_t t2 = micros();
   display::flush();
+  s_phase[0] = t1 - t0;
+  s_phase[2] = t2 - t1;
+  s_phase[3] = micros() - t2;
 }
 
 // ---- Touch ---------------------------------------------------------------------
@@ -1152,7 +1158,7 @@ void openValue(Field f) {
 }
 
 void closeValue() {
-  s_guardUntil = millis() + kGuardMs;  // a bounce must not land on what is behind the panel
+  s_guardUntil = s_evT + kGuardMs;  // a bounce must not land on what is behind the panel
   openView(s_valReturn);
 }
 
@@ -1502,9 +1508,9 @@ void beginPress(const touch::Point &p) {
   s_press.active = true;
   s_press.x0 = p.x;
   s_press.y0 = p.y;
-  s_press.t0 = millis();
+  s_press.t0 = s_evT;
   s_press.target = T_OTHER;
-  const uint32_t now = millis();
+  const uint32_t now = s_evT;
   s_lastTouch = now;
 
   if (s_view == V_KEY && p.y >= kBodyY - 3) {
@@ -1733,7 +1739,7 @@ void beginPress(const touch::Point &p) {
 }
 
 void movePress(const touch::Point &p) {
-  s_lastTouch = millis();
+  s_lastTouch = s_evT;
   switch (s_press.target) {
     case T_PADS: {
       for (int k = 0; k < kPageSteps; ++k) {
@@ -1742,7 +1748,7 @@ void movePress(const touch::Point &p) {
           padTouched(k, false);
         }
       }
-      const uint32_t held = millis() - s_press.t0;
+      const uint32_t held = s_evT - s_press.t0;
       if (!s_press.dragged && s_press.index >= 0) {
         if (held >= kHoldMs) {
           openStepEditor(s_page * kPageSteps + s_press.index);
@@ -1756,7 +1762,7 @@ void movePress(const touch::Point &p) {
     case T_GRID: {
       gridTouched(p.x, p.y, false);
       if (abs(p.x - s_press.x0) > 10 || abs(p.y - s_press.y0) > 10) s_press.dragged = true;
-      if (!s_press.dragged && millis() - s_press.t0 >= kHoldMs) {  // hold a note to edit its step
+      if (!s_press.dragged && s_evT - s_press.t0 >= kHoldMs) {  // hold a note to edit its step
         const int k = (s_press.x0 - kGridX) / kColW;
         const int i = s_page * kPageSteps + k;
         if (k >= 0 && k < kPageSteps && i < part().length && stepOn(part().steps[i])) {
@@ -1789,7 +1795,7 @@ void movePress(const touch::Point &p) {
     }
     case T_NUDGE: {  // hold to repeat, at a steady rate however long a redraw takes
       int steps = 0;
-      while (millis() - s_press.t0 > 400) {
+      while (s_evT - s_press.t0 > 400) {
         s_press.t0 += 80;
         steps++;
       }
@@ -1810,7 +1816,7 @@ void movePress(const touch::Point &p) {
       break;
     }
     case T_TRACKCELL:
-      if (!s_press.longDone && millis() - s_press.t0 > 600) {
+      if (!s_press.longDone && s_evT - s_press.t0 > 600) {
         P->cfg[s_press.index].muted ^= 1;  // hold a track to mute it
         s_press.longDone = true;
         changed();
@@ -1824,7 +1830,7 @@ void endPress() {
   switch (s_press.target) {
     case T_FIELD:
       if (!s_press.dragged && s_view != V_VALUE) openValue(s_press.field);  // a tap never changes the value
-      if (s_view == V_VALUE) s_guardUntil = millis() + kGuardMs;
+      if (s_view == V_VALUE) s_guardUntil = s_evT + kGuardMs;
       [[fallthrough]];
     case T_NUDGE:
       if (s_press.field == F_PGM && getValue(F_PGM) != s_press.startValue && !seq::playing()) sendProgramNow();
@@ -1924,44 +1930,36 @@ void show(uint8_t view, uint8_t track) {
   draw();
 }
 
-void injectTouch(int16_t x, int16_t y, bool down) {
-  s_injectPoint = {};
-  s_injectPoint.down = down;
-  s_injectPoint.x = x;
-  s_injectPoint.y = y;
-  s_injected = down;
-  if (!down) s_injectRelease = true;
-}
-
 void update() {
-  static uint32_t lastPoll = 0;
-  static bool wasDown = false;
-  static int emptyReads = 0;
-  static uint32_t emptySince = 0;
-  const uint32_t now = millis();
-
-  if (s_injectRelease) {  // deliver an injected release once, even between polls
-    s_injectRelease = false;
-    if (s_press.active) endPress();
-    wasDown = false;
-  }
-  if (now - lastPoll >= 10) {
-    lastPoll = now;
-    touch::Point p = touch::read();
-    if (s_injected) p = s_injectPoint;  // test hook: a touch from SysEx 07
-    // The panel drops single reads mid-touch. Counted as lift and press again,
-    // a drag that had wandered would grab whatever it was over.
-    if (p.down) emptyReads = 0;
-    else if (emptyReads++ == 0) emptySince = now;
-    if (p.down && !wasDown) {
-      if (int32_t(now - s_guardUntil) >= 0) beginPress(p);  // else ignored until the finger lifts
-      wasDown = true;
-    } else if (p.down && s_press.active) {
-      movePress(p);
-    } else if (wasDown && emptyReads >= 2 && now - emptySince >= kReleaseMs) {
-      if (s_press.active) endPress();
-      wasDown = false;
+  // Handle every queued touch at the time it happened, then let a finger that
+  // is still down advance its holds and repeats.
+  static touch::Point finger{};
+  static bool down = false;
+  touch::Event e;
+  while (touch::next(e)) {
+    s_evT = e.t;
+    finger.x = e.x;
+    finger.y = e.y;
+    switch (e.type) {
+      case touch::Event::Down:
+        down = true;
+        if (int32_t(e.t - s_guardUntil) >= 0) beginPress(finger);  // else ignored until it lifts
+        break;
+      case touch::Event::Move:
+        if (s_press.active) movePress(finger);
+        break;
+      case touch::Event::Up:
+        down = false;
+        if (s_press.active) endPress();
+        break;
     }
+  }
+  const uint32_t now = millis();
+  static uint32_t lastHold = 0;
+  if (down && s_press.active && now - lastHold >= 10) {
+    lastHold = now;
+    s_evT = now;
+    movePress(finger);
   }
 
   if (s_toast[0] && now - s_toastAt >= kToastMs) {
@@ -1975,7 +1973,12 @@ void update() {
   const uint32_t sc = seq::stepCounter();
   if (sc != s_lastStepCounter) {
     s_lastStepCounter = sc;
-    if (s_view != V_INFO && s_view != V_FILES) s_dirty = true;
+    // Only views that show the playhead need redrawing on every step.
+    const bool showsSteps = usesPages(s_view) || s_view == V_SONG || s_view == V_STEP || s_view == V_TOOLS ||
+                            s_view == V_TRACKS;
+    static bool wasPlaying = false;
+    if (showsSteps || seq::playing() != wasPlaying) s_dirty = true;
+    wasPlaying = seq::playing();
   }
   followPlayhead(now);
   static uint16_t lastExt = 0;
@@ -1990,11 +1993,13 @@ void update() {
   }
   if (s_dirty) {
     s_dirty = false;
+    const uint32_t started = millis();
     draw();
-    s_drawMs = millis() - now;
+    s_drawMs = millis() - started;
   }
 }
 
 uint32_t drawMs() { return s_drawMs; }
+uint32_t drawPhase(int i) { return s_phase[i]; }
 
 }  // namespace ui

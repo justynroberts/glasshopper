@@ -53,7 +53,8 @@ The Homebrew `esptool` is broken (dead Python path). Use PlatformIO's bundled on
 
 - Touch targets: at least about 55×50 px. Knob rows answer anywhere in their column; strips of small cells are display-only. Hold (450 ms) opens detail editors, and the hold shows a filling bar.
 - A tap must never change a value by itself. Tapping a knob opens the value panel (`V_VALUE`: -1/+1 and larger steps, hold to repeat, reset, done); only a drag of more than 14 px changes it in place. Tempo always opens the panel, so a finger that slides off it can't reach another control.
-- The touch panel drops single reads mid-touch. `ui::update` counts a lift only after 30 ms and two empty reads, and touches are ignored for 250 ms after the value panel opens or closes.
+- Touch is read by its own task (`touch.cpp`, every 8 ms) and queued as timestamped Down/Move/Up events; the UI handles them at the time they happened (`s_evT`, never `millis()`). A full redraw takes 100-145 ms, so polling touch from the UI loop loses taps and turns short taps into holds. The task counts a lift only after 30 ms and two empty reads, because the panel drops single reads. Touches are ignored for 250 ms after the value panel opens or closes.
+- Redraw cost is about 14 ms backdrop copy, 40-80 ms drawing and 48 ms push (SysEx 05 reports it). Draw in memory order (columns outside, rows inside), and only redraw on playhead steps in views that show the playhead.
 - Call `seq::setBpm` only when the tempo really changes: it restarts the engine timer.
 - Big edits (clear, paste, random, euclid, shift, double) call `snapshot()` first so **undo** can restore them, and confirm with a `toast()`.
 - `Step::flags` packs on, repeats and chance; use the helpers in `pattern.h`, never the raw byte.

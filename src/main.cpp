@@ -42,21 +42,23 @@ void setup() {
 void loop() {
   ui::update();  // MIDI input is polled by the sequencer task
   uint8_t mode, track;
-  int16_t tx, ty;
-  bool tdown;
-  if (s_out.takeTouch(tx, ty, tdown)) ui::injectTouch(tx, ty, tdown);
+  InjectedTouch it;
+  while (s_out.takeTouch(it)) touch::inject(it.x, it.y, it.down, it.t);
   if (s_out.takeUiCommand(mode, track)) {
     ui::show(mode, track);
   }
 #ifndef MIDI_NULL
   if (s_out.takeDebugRequest()) {
-    char text[400];
+    static char text[900];
     int n = snprintf(text, sizeof(text), "cin");
     for (int i = 0; i < 16; ++i) n += snprintf(text + n, sizeof(text) - n, " %lu", (unsigned long)s_out.cinCount[i]);
     n += snprintf(text + n, sizeof(text) - n, " | rt");
     for (int i = 0; i < 8; ++i) n += snprintf(text + n, sizeof(text) - n, " %lu", (unsigned long)s_out.realtimeCount[i]);
-    n += snprintf(text + n, sizeof(text) - n, " | draw %lu ms | ", (unsigned long)ui::drawMs());
-    seq::clockDebug(text + n, sizeof(text) - n);
+    n += snprintf(text + n, sizeof(text) - n, " | draw %lu ms (copy %lu bar %lu draw %lu push %lu us) cpu %lu | ",
+                  (unsigned long)ui::drawMs(), (unsigned long)ui::drawPhase(0), (unsigned long)ui::drawPhase(1),
+                  (unsigned long)ui::drawPhase(2), (unsigned long)ui::drawPhase(3), (unsigned long)getCpuFrequencyMhz());
+    n += touch::debug(text + n, sizeof(text) - n);
+    if (n < int(sizeof(text)) - 80) seq::clockDebug(text + n, sizeof(text) - n);
     s_out.sendText(text);
   }
 #endif

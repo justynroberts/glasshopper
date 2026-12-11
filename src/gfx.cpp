@@ -1,5 +1,7 @@
 #include "gfx.h"
 
+#pragma GCC optimize("O3")  // per-pixel loops; the default is -Os
+
 #include <Arduino.h>
 #include <math.h>
 #include <string.h>
@@ -50,23 +52,62 @@ inline float cornerInset(int j, int h, int r) {
   return t > 0 ? r - sqrtf(t) : float(r);
 }
 
-// Visit every pixel of a rounded rect with an edge-coverage factor (0..255)
-// and flags for the first/last row and the first/last pixel of each row.
-template <typename F>
-void spans(int x, int y, int w, int h, int r, F fn) {
+// Walk a rounded rect. edge(x, y, coverage, top, bottom, side) gets the
+// border, the two rows under the top edge and the corners, pixel by pixel;
+// run(p, offset, n) gets the plain interior as runs of n pixels in memory.
+// Columns outside, rows inside (bottom up): that is memory order in the
+// canvas, and in PSRAM going across rows costs a cache miss per pixel.
+template <typename Edge, typename Run>
+inline void spans(int x, int y, int w, int h, int r, Edge edge, Run run) {
   if (r * 2 > h) r = h / 2;
   if (r * 2 > w) r = w / 2;
+  if (h > H || w <= 0) return;
+  static int16_t first[H], last[H];
+  static uint8_t covFirst[H], covLast[H];
   for (int j = 0; j < h; ++j) {
     const float inset = cornerInset(j, h, r);
     const float xs = x + inset, xe = x + w - inset;
-    const int ix0 = int(floorf(xs)), ix1 = int(ceilf(xe)) - 1;
-    for (int ix = ix0; ix <= ix1; ++ix) {
-      float cov = 1.f;
-      if (ix == ix0) cov = 1.f - (xs - ix0);
-      if (ix == ix1) cov = fminf(cov, xe - ix1);
-      if (cov <= 0.f) continue;
-      fn(ix, y + j, uint32_t(cov * 255.f), j == 0, j == h - 1, ix == ix0 || ix == ix1);
+    first[j] = int16_t(floorf(xs));
+    last[j] = int16_t(ceilf(xe) - 1);
+    covFirst[j] = uint8_t(fmaxf(0.f, 1.f - (xs - first[j])) * 255.f);
+    covLast[j] = uint8_t(fmaxf(0.f, fminf(1.f, xe - last[j])) * 255.f);
+  }
+  auto slow = [&](int ix, int from, int to) {  // rows from (low on screen) up to `to`
+    for (int j = from; j >= to; --j) {
+      if (ix < first[j] || ix > last[j]) continue;
+      uint32_t cov = 255;
+      if (ix == first[j]) cov = covFirst[j];
+      if (ix == last[j] && covLast[j] < cov) cov = covLast[j];
+      if (cov) edge(ix, y + j, cov, j == 0, j == h - 1, ix == first[j] || ix == last[j]);
     }
+  };
+  for (int ix = max(0, x); ix < min(W, x + w); ++ix) {
+    const bool corner = ix < x + r || ix >= x + w - r;
+    int top = corner ? max(r, 2) : 2, bottom = h - 1 - (corner ? max(r, 1) : 1);  // interior rows, inclusive
+    top = max(top, -y);
+    bottom = min(bottom, H - 1 - y);
+    if (ix == x || ix == x + w - 1 || bottom < top) {
+      slow(ix, h - 1, 0);
+      continue;
+    }
+    slow(ix, h - 1, bottom + 1);
+    const int offset = ix * H + (H - 1 - (y + bottom));
+    run(s_fb + offset, offset, bottom - top + 1);
+    slow(ix, top - 1, 0);
+  }
+}
+
+// Blend n pixels towards one colour (alpha 0..255).
+inline void blendRun(uint16_t *p, int n, uint16_t c, uint32_t alpha) {
+  if (alpha >= 255) {
+    for (int i = 0; i < n; ++i) p[i] = c;
+    return;
+  }
+  const uint32_t a = alpha, cr = (c >> 11) * a, cg = ((c >> 5) & 63) * a, cb = (c & 31) * a, ia = 256 - a;
+  for (int i = 0; i < n; ++i) {
+    const uint32_t d = p[i];
+    p[i] = uint16_t((((d >> 11) * ia + cr) >> 8 << 11) | ((((d >> 5) & 63) * ia + cg) >> 8 << 5) |
+                    (((d & 31) * ia + cb) >> 8));
   }
 }
 
@@ -198,7 +239,7 @@ void glass(int x, int y, int w, int h, int radius, uint8_t fillA, uint8_t border
       if (ix < 0 || iy < 0 || ix >= W || iy >= H) return;
       uint16_t *p = px(ix, iy);
       *p = blend(*p, (top || bottom || side) ? edge : panel, cov);
-    });
+    }, [&](uint16_t *p, int, int n) { blendRun(p, n, panel, 255); });
     return;
   }
   spans(x, y, w, h, radius, [&](int ix, int iy, uint32_t cov, bool top, bool bottom, bool side) {
@@ -210,6 +251,9 @@ void glass(int x, int y, int w, int h, int radius, uint8_t fillA, uint8_t border
     uint16_t *p = px(ix, iy);
     const uint16_t frosted = blend(s_blur[ix * H + (H - 1 - iy)], white, a);
     *p = blend(*p, frosted, cov);
+  }, [&](uint16_t *p, int offset, int n) {
+    memcpy(p, s_blur + offset, n * 2);
+    blendRun(p, n, white, fillA);
   });
 }
 
@@ -218,13 +262,13 @@ void fill(int x, int y, int w, int h, int radius, RGB c, uint8_t alpha) {
   if (s_theme != 0 && radius > kSolid[s_theme].radius) radius = kSolid[s_theme].radius;
   spans(x, y, w, h, radius, [&](int ix, int iy, uint32_t cov, bool, bool, bool) {
     plot(ix, iy, col, (uint32_t(alpha) * cov) >> 8);
-  });
+  }, [&](uint16_t *p, int, int n) { blendRun(p, n, col, alpha); });
 }
 
 void circle(float cx, float cy, float r, RGB c, uint8_t alpha) {
   const uint16_t col = to565(c);
-  for (int y = int(cy - r - 1); y <= int(cy + r + 1); ++y) {
-    for (int x = int(cx - r - 1); x <= int(cx + r + 1); ++x) {
+  for (int x = int(cx - r - 1); x <= int(cx + r + 1); ++x) {
+    for (int y = int(cy + r + 1); y >= int(cy - r - 1); --y) {
       const float d = sqrtf((x + 0.5f - cx) * (x + 0.5f - cx) + (y + 0.5f - cy) * (y + 0.5f - cy));
       const float cov = r + 0.5f - d;
       if (cov > 0) plot(x, y, col, uint32_t(alpha * fminf(cov, 1.f)));
@@ -236,10 +280,12 @@ void arc(float cx, float cy, float r, float t, float a0, float a1, RGB c, uint8_
   const uint16_t col = to565(c);
   const float span = a1 - a0;
   const bool full = span >= 360.f;
-  for (int y = int(cy - r - 1); y <= int(cy + r + 1); ++y) {
-    for (int x = int(cx - r - 1); x <= int(cx + r + 1); ++x) {
+  for (int x = int(cx - r - 1); x <= int(cx + r + 1); ++x) {
+    for (int y = int(cy + r + 1); y >= int(cy - r - 1); --y) {
       const float dx = x + 0.5f - cx, dy = y + 0.5f - cy;
-      const float d = sqrtf(dx * dx + dy * dy);
+      const float d2 = dx * dx + dy * dy;
+      if (d2 > (r + 1) * (r + 1) || (r - t > 1 && d2 < (r - t - 1) * (r - t - 1))) continue;
+      const float d = sqrtf(d2);
       const float cov = fminf(r + 0.5f - d, d - (r - t) + 0.5f);
       if (cov <= 0) continue;
       if (!full) {
@@ -256,8 +302,8 @@ void ring(float cx, float cy, float r, float t, RGB c, uint8_t alpha) { arc(cx, 
 
 void icon(const Icon &ic, int x, int y, RGB c, uint8_t alpha) {
   const uint16_t col = to565(c);
-  for (int j = 0; j < ic.h; ++j) {
-    for (int i = 0; i < ic.w; ++i) {
+  for (int i = 0; i < ic.w; ++i) {
+    for (int j = ic.h - 1; j >= 0; --j) {
       const uint8_t a = ic.alpha[j * ic.w + i];
       if (a) plot(x + i, y + j, col, (uint32_t(a) * alpha) / 255);
     }
