@@ -4,6 +4,7 @@
 #include <Arduino.h>
 #include <U8g2lib.h>
 
+#include "board.h"
 #include "display.h"
 #include "gfx.h"
 #include "icons.h"
@@ -17,7 +18,7 @@ using gfx::RGB;
 namespace ui {
 namespace {
 
-const char *kVersion = "0.11.0";
+const char *kVersion = "0.12.0";
 
 // ---- Colour ------------------------------------------------------------------
 // Every track has its own hue (OP-Z style); it tints the backdrop, lit pads
@@ -137,9 +138,10 @@ enum Act : uint8_t { A_MODE, A_ADD, A_REMOVE, A_DUP, A_COPY, A_PASTE, A_CLEAR, A
 constexpr int kActs = 8;
 
 const Rect kDialog{20, 12, 440, 296};
-const Rect kClockIn{32, 132, 132, 72};
-const Rect kClockOut{174, 132, 132, 72};
-const Rect kTheme{316, 132, 132, 72};
+const Rect kClockIn{32, 132, 98, 72};
+const Rect kClockOut{138, 132, 98, 72};
+const Rect kTheme{244, 132, 98, 72};
+const Rect kMotion{350, 132, 98, 72};
 const Rect kDialogUpdate{32, 244, 140, 52};
 const Rect kDialogClose{340, 244, 108, 52};
 
@@ -232,6 +234,30 @@ int s_valStart = 0;
 View s_valReturn = V_PADS;
 bool s_snapPending = false;  // take an undo snapshot before the next rebuild of the steps
 uint32_t s_guardUntil = 0;
+touch::Point s_finger{};   // last place touched; page transitions open from here
+
+// ---- Motion -------------------------------------------------------------------
+// Everything moves for a reason (a page opens, a step sounds, a beat passes),
+// lasts under 300 ms, and can be switched off in setup. A touch always cuts a
+// transition short, so nothing has to be waited for.
+constexpr uint32_t kIrisMs = 260, kSlideMs = 200, kWheelMs = 280, kHitMs = 240, kPopMs = 180, kBeatMs = 200,
+                   kToastMoveMs = 160;
+int s_freeze = -1;          // test hook: percent to hold animations at
+uint32_t s_wheelAt = 0;     // wheel opened
+uint32_t s_hotAt = 0;       // highlighted wheel item changed
+uint32_t s_hitAt = 0;       // the playhead reached a step that is on
+uint32_t s_popAt = 0;       // a pad was tapped
+uint32_t s_beatAt = 0;      // last beat while playing
+int s_popStep = -1;
+
+struct Transition {
+  enum Kind : uint8_t { None, Iris, Slide } kind = None;
+  uint16_t *from, *to;
+  int x, y;  // iris centre
+  int dir;   // slide: 1 = the new page comes from the right
+  uint32_t t0;
+} s_trans;
+
 uint32_t s_phase[4];    // microseconds: backdrop copy, top bar, all drawing, push to the panel
 uint32_t s_drawMs = 0;  // how long the last redraw took (debug report)
 uint32_t s_taps[8];  // tap tempo
@@ -261,6 +287,20 @@ void applyTheme();
 void undo();
 void startField(Field f);
 TrackConfig &cfg() { return P->cfg[s_sel]; }
+
+bool motion() { return !P->motionOff; }
+// Progress of something that began at `at`: 0 to 1, and 1 once it is over.
+float progress(uint32_t at, uint32_t ms) {
+  const uint32_t age = millis() - at;
+  if (!motion() || !at) return 1.f;
+  if (s_freeze >= 0) return s_freeze / 100.f;
+  return age >= ms ? 1.f : float(age) / ms;
+}
+float easeOut(float t) { return 1.f - (1.f - t) * (1.f - t) * (1.f - t); }
+float easeBack(float t) {  // runs slightly past the end and settles
+  const float u = t - 1.f;
+  return 1.f + 2.4f * u * u * u + 1.4f * u * u;
+}
 TrackSeq &part() { return P->patterns[s_pat].tracks[s_sel]; }
 uint8_t *autoLane(int lane) { return P->autos[s_pat].v[s_sel][lane]; }
 int editLane() { return max(0, s_lane - 1); }  // the automation lane being edited
@@ -512,7 +552,11 @@ void sendProgramNow() {
 // ---- Drawing: shared ----------------------------------------------------------
 void drawTopBar() {
   const bool playing = seq::playing();
-  if (playing) gfx::circle(kPlay.cx(), kPlay.cy(), 25, gfx::kWhite);
+  if (playing) {  // swells on each beat
+    const float f = 1.f - easeOut(progress(s_beatAt, kBeatMs));
+    if (f > 0.01f) gfx::circle(kPlay.cx(), kPlay.cy(), 22 + 6 * f, kHi, uint8_t(60 + 140 * f));
+    gfx::circle(kPlay.cx(), kPlay.cy(), 22 + 2 * f, gfx::kWhite);
+  }
   else gfx::glass(kPlay.cx() - 25, kPlay.y, 50, kPlay.h, 25);
   gfx::iconCentered(playing ? kIcon_stop : kIcon_play, kPlay.cx() + (playing ? 0 : 1), kPlay.cy(),
                     playing ? gfx::kInk : gfx::kWhite);
@@ -587,8 +631,17 @@ void drawPads() {
     }
     const Step &s = t.steps[i];
     const bool head = i == pos;
-    if (stepOn(s)) gfx::fill(r.x, r.y, r.w, r.h, 14, c, uint8_t(140 + s.vel * 105 / 127));
-    else gfx::glass(r.x, r.y, r.w, r.h, 14);
+    // A pad flashes towards white and swells as it sounds, and when tapped.
+    float f = 0;
+    if (head && stepOn(s)) f = 1.f - easeOut(progress(s_hitAt, kHitMs));
+    if (i == s_popStep) f = fmaxf(f, 1.f - easeOut(progress(s_popAt, kPopMs)));
+    if (stepOn(s)) {
+      const int g = int(lroundf(4 * f));
+      gfx::fill(r.x - g, r.y - g, r.w + 2 * g, r.h + 2 * g, 14 + g, gfx::mix(c, gfx::kWhite, uint8_t(190 * f)),
+                uint8_t(min(255, int(140 + s.vel * 105 / 127 + 115 * f))));
+    } else {
+      gfx::glass(r.x, r.y, r.w, r.h, 14, uint8_t(22 + 70 * f));
+    }
     if (head) {
       gfx::fill(r.x - 3, r.y - 3, r.w + 6, 3, 1, kHi);
       gfx::fill(r.x - 3, r.y + r.h, r.w + 6, 3, 1, kHi);
@@ -1171,10 +1224,11 @@ void drawValue() {
 }
 
 // Centre of a wheel item: 12 o'clock first, then clockwise.
-void wheelPos(int i, int &x, int &y) {
-  const float a = i * (6.2831853f / kMenuItems);
-  x = kWheelX + int(lroundf(kWheelR * sinf(a)));
-  y = kWheelY - int(lroundf(kWheelR * cosf(a)));
+// `open` runs from 0 (all at the hub) to 1; the ring turns as it opens.
+void wheelPos(int i, float open, int &x, int &y) {
+  const float a = i * (6.2831853f / kMenuItems) - (1.f - open) * 1.2f;
+  x = kWheelX + int(lroundf(kWheelR * open * sinf(a)));
+  y = kWheelY - int(lroundf(kWheelR * open * cosf(a)));
 }
 
 // What the finger is on: an item, or the hub (kMenuClose).
@@ -1188,13 +1242,20 @@ int menuAt(int x, int y) {
 void drawMenu() {
   const int hot = s_press.active && s_press.target == T_MENU ? s_press.index : kMenuNone;
   const int here = menuFor(s_menuFrom);
-  for (int i = 0; i < kMenuItems; ++i) {
+  const float t = progress(s_wheelAt, kWheelMs), open = easeBack(t);
+  const float swell = easeOut(progress(s_hotAt, 120));
+  for (int n = 0; n <= kMenuItems; ++n) {  // the highlighted item last, on top of its neighbours
+    const int i = n < kMenuItems ? n : hot;
+    if (i < 0 || (n < kMenuItems && i == hot)) continue;
     int x, y;
-    wheelPos(i, x, y);
+    wheelPos(i, open, x, y);
     const bool on = i == hot, dim = i == M_UNDO && s_undoPat < 0;
-    const int h = kWheelItem / 2;
-    if (on) gfx::fill(x - h, y - h, kWheelItem, kWheelItem, h, kHi, 255);
-    else gfx::glass(x - h, y - h, kWheelItem, kWheelItem, h, i == here ? 70 : 30);
+    const int size = int(kWheelItem * (0.35f + 0.65f * fminf(open, 1.f))) + (on ? int(14 * swell) : 0);
+    const int h = size / 2;
+    y = constrain(y, h, board::SCREEN_H - h);
+    if (on) gfx::fill(x - h, y - h, size, size, h + 1, kHi, 255);
+    else gfx::glass(x - h, y - h, size, size, h + 1, i == here ? 70 : 30);
+    if (t < 0.4f) continue;  // too small to read yet
     const RGB fg = on ? gfx::kInk : (dim ? gfx::kGrey : gfx::kWhite);
     gfx::iconCentered(*kMenuTable[i].icon, x, y - 7, i == here && !on ? kHi : fg, dim ? 90 : 255);
     gfx::textCentered(x, y + 18, kMenuTable[i].name, fg, kFontTiny, 5);
@@ -1226,11 +1287,12 @@ void drawInfo() {
   gfx::text(kDialog.x + 20, kDialog.y + 109, line, gfx::kGrey, kFontSmall);
 
   // MIDI clock: follow incoming clock, and/or send ours.
-  const struct { Rect r; bool on; const char *title; const char *value; } toggles[3] = {
+  const struct { Rect r; bool on; const char *title; const char *value; } toggles[4] = {
       {kClockIn, bool(P->clockExt), "clock source", P->clockExt ? "external" : "internal"},
       {kClockOut, !P->clockExt && !P->clockOutOff, "send clock",
        P->clockExt ? "off (ext)" : (P->clockOutOff ? "off" : "on")},
       {kTheme, false, "theme", P->theme == 2 ? "studio" : (P->theme == 1 ? "flat" : "glass")},
+      {kMotion, !P->motionOff, "motion", P->motionOff ? "off" : "on"},
   };
   for (const auto &t : toggles) {
     if (t.on) gfx::fill(t.r.x, t.r.y, t.r.w, t.r.h, 14, kHi, 235);
@@ -1252,13 +1314,13 @@ void drawInfo() {
   gfx::text(kDialogUpdate.x + 38, kDialogUpdate.cy() + 5, "update", gfx::kWhite, kFontMid);
 }
 
-void draw() {
+void render() {
   if (s_bgTrack != s_sel) {
     gfx::renderBackground(trackColor());
     s_bgTrack = s_sel;
   }
   const uint32_t t0 = micros();
-  gfx::beginFrame();
+  gfx::beginFrame(s_view == V_MENU ? gfx::scratch() : nullptr);
   const uint32_t t1 = micros();
   if (s_view == V_INFO) {
     drawInfo();
@@ -1286,15 +1348,101 @@ void draw() {
   }
   if (s_toast[0] && millis() - s_toastAt < kToastMs) {  // short confirmation of what just happened
     const int w = int(strlen(s_toast)) * 8 + 40;
-    gfx::fill(240 - w / 2, 262, w, 44, 14, gfx::kInk, 235);
-    gfx::fill(240 - w / 2, 262, w, 44, 14, gfx::kWhite, 18);
-    gfx::textCentered(240, 289, s_toast, gfx::kWhite, kFontMid, 8);
+    const uint32_t age = millis() - s_toastAt;
+    float up = easeOut(progress(s_toastAt, kToastMoveMs));  // rises into place, then drops away
+    if (motion() && s_freeze < 0 && age > kToastMs - kToastMoveMs) up = float(kToastMs - age) / kToastMoveMs;
+    const int y = 320 - int(58 * up);
+    gfx::fill(240 - w / 2, y, w, 44, 14, gfx::kInk, 235);
+    gfx::fill(240 - w / 2, y, w, 44, 14, gfx::kWhite, 18);
+    gfx::textCentered(240, y + 27, s_toast, gfx::kWhite, kFontMid, 8);
   }
-  const uint32_t t2 = micros();
-  display::flush();
   s_phase[0] = t1 - t0;
-  s_phase[2] = t2 - t1;
-  s_phase[3] = micros() - t2;
+  s_phase[2] = micros() - t1;
+}
+
+// One frame of the running transition; the last one is the new page itself.
+void stepTransition() {
+  Transition &tr = s_trans;
+  const float t = progress(tr.t0, tr.kind == Transition::Iris ? kIrisMs : kSlideMs);
+  if (t >= 1.f) {
+    tr.kind = Transition::None;
+    display::flush(tr.to);
+    display::release();
+    return;
+  }
+  const float e = easeOut(t);
+  if (tr.kind == Transition::Iris) {
+    const int fx = max(tr.x, board::SCREEN_W - tr.x), fy = max(tr.y, board::SCREEN_H - tr.y);
+    gfx::iris(tr.from, tr.to, tr.x, tr.y, 20 + e * (sqrtf(float(fx * fx + fy * fy)) - 16), kHi);
+  } else {
+    const int w = pageRect(0).x - 4;  // the page keys and the top bar stay put
+    gfx::slide(tr.from, tr.to, tr.dir * int(e * w), w, kBodyY - 4);
+  }
+  display::flush();
+}
+
+void finishTransition() {
+  if (s_trans.kind == Transition::None) return;
+  s_trans.kind = Transition::None;
+  display::release();
+  s_dirty = true;
+}
+
+// Draw the current state. When the page, track or pattern differs from the
+// last drawing, the new picture opens from the finger; another bar slides in.
+void draw() {
+  static View lastView = V_PADS;
+  static int lastSel = -1, lastPat = 0, lastPage = 0;
+  const uint32_t now = millis();
+  Transition::Kind kind = Transition::None;
+  if (motion() && lastSel >= 0 && display::shown()) {
+    if (s_view == V_MENU) kind = Transition::None;  // the wheel brings its own movement
+    else if (s_view != lastView || s_sel != lastSel) kind = Transition::Iris;
+    else if (s_pat != lastPat) kind = now - s_lastTouch < 500 ? Transition::Iris : Transition::None;
+    else if (s_page != lastPage && usesPages(s_view)) kind = Transition::Slide;
+  }
+  if (s_view == V_MENU && lastView != V_MENU) {
+    if (lastView != s_menuFrom) {  // the page behind hasn't been drawn yet (the board was busy saving)
+      s_view = s_menuFrom;
+      render();
+      s_view = V_MENU;
+      gfx::dim(gfx::scratch(), display::target());
+    } else {
+      gfx::dim(gfx::scratch(), display::shown());
+    }
+    s_wheelAt = now;
+  }
+  const int dir = s_page > lastPage ? 1 : -1;
+  lastView = s_view;
+  lastSel = s_sel;
+  lastPat = s_pat;
+  lastPage = s_page;
+
+  render();
+  if (kind == Transition::None) {
+    display::flush();
+    return;
+  }
+  s_trans.kind = kind;
+  s_trans.from = display::shown();
+  s_trans.to = display::target();
+  s_trans.x = s_finger.x;
+  s_trans.y = s_finger.y;
+  s_trans.dir = dir;
+  display::hold(s_trans.from);
+  display::hold(s_trans.to);
+  s_trans.t0 = millis();
+  stepTransition();
+}
+
+// Is something on screen still moving?
+bool animating() {
+  if (!motion()) return false;
+  if (s_view == V_INFO) return s_toast[0] && progress(s_toastAt, kToastMoveMs) < 1.f;
+  if (s_toast[0] && (progress(s_toastAt, kToastMoveMs) < 1.f || millis() - s_toastAt > kToastMs - kToastMoveMs)) return true;
+  if (s_view == V_MENU) return progress(s_wheelAt, kWheelMs) < 1.f || progress(s_hotAt, 120) < 1.f;
+  if (s_view == V_PADS && (progress(s_hitAt, kHitMs) < 1.f || progress(s_popAt, kPopMs) < 1.f)) return true;
+  return seq::playing() && progress(s_beatAt, kBeatMs) < 1.f;
 }
 
 // ---- Touch ---------------------------------------------------------------------
@@ -1363,6 +1511,8 @@ void padTouched(int k, bool first) {
     if (s.vel == 0) s.vel = 100;
     if (s.gate == 0) s.gate = defaultGate(c.type);
     if (s.note == 0) s.note = c.note;
+    s_popStep = i;
+    s_popAt = millis();
     if (stepOn(s)) seq::preview(c.channel, s.note, s.vel);  // every pad turned on sounds, playing or not
     changed();
   }
@@ -1810,6 +1960,7 @@ void beginPress(const touch::Point &p) {
     s_press.target = T_MENU;
     s_press.dragged = true;
     s_press.index = menuAt(p.x, p.y);
+    s_hotAt = millis();
     s_dirty = true;
     return;
   }
@@ -1819,6 +1970,11 @@ void beginPress(const touch::Point &p) {
       P->clockExt ^= 1;
       seq::stop();
       if (!P->clockExt) seq::setBpm(P->bpm);  // back on the internal timer
+      changed();
+      return;
+    }
+    if (kMotion.hit(p.x, p.y, 3)) {
+      P->motionOff ^= 1;
       changed();
       return;
     }
@@ -2077,6 +2233,7 @@ void movePress(const touch::Point &p) {
       const int at = s_press.dragged ? menuAt(p.x, p.y) : kMenuNone;
       if (at != s_press.index) {
         s_press.index = at;
+        s_hotAt = millis();
         s_dirty = true;
       }
       break;
@@ -2236,6 +2393,8 @@ void update() {
     s_evT = e.t;
     finger.x = e.x;
     finger.y = e.y;
+    s_finger = finger;
+    if (e.type == touch::Event::Down) finishTransition();
     switch (e.type) {
       case touch::Event::Down:
         down = true;
@@ -2287,12 +2446,40 @@ void update() {
     s_lastUsb = usb;
     s_dirty = true;
   }
+  static uint32_t lastBeat = 0;
+  static int8_t lastPos = -1;
+  if (seq::playing()) {
+    if (seq::beat() != lastBeat) {
+      lastBeat = seq::beat();
+      s_beatAt = now;
+      s_dirty |= s_view != V_INFO && s_view != V_MENU;
+    }
+    const int8_t pos = playPos(s_sel);
+    if (pos != lastPos && pos >= 0 && stepOn(part().steps[pos]) && !cfg().muted) s_hitAt = now;
+    lastPos = pos;
+  } else {
+    lastPos = -1;
+  }
+  if (s_trans.kind != Transition::None) {
+    stepTransition();
+    if (s_trans.kind == Transition::None && seq::playing()) s_dirty = true;  // catch up with the playhead
+    return;
+  }
+  static bool wasMoving = false;
+  const bool moving = animating();
+  if (moving || wasMoving) s_dirty = true;  // and one more frame, to land on the final state
+  wasMoving = moving;
   if (s_dirty) {
     s_dirty = false;
     const uint32_t started = millis();
     draw();
     s_drawMs = millis() - started;
   }
+}
+
+void freeze(int percent) {
+  s_freeze = percent;
+  s_dirty = true;
 }
 
 uint32_t drawMs() { return s_drawMs; }

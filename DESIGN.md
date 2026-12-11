@@ -10,7 +10,7 @@
 - **Icons:** Solar (480 Design, CC BY 4.0), rasterised to alpha masks by `tools/gen_icons.py` and tinted when drawn. The credit is in the info dialog.
 - **Layout:** a 48px top bar (play, BPM, track chip, five view tabs, info) above one full-screen view: 4×4 step pads, a 16×12 notes grid, 16 velocity sliders, the track page, the SD files page, or the 4×4 track grid.
 - **Recognisable idea:** the whole instrument takes on the colour of the track you're editing: backdrop, tabs, pads and notes.
-- **Motion:** none. The screen redraws on state changes and on each step of the playhead.
+- **Motion:** see "Motion (0.12)" below.
 - **Identity:** the info tab opens a glass dialog with "Made by FintonLabs", fintonlabs.com, the Solar credit, MIDI stats and Update mode.
 
 ## Themes (0.9)
@@ -30,3 +30,13 @@ The six tabs became one menu key showing the current page. It opens twelve 62 px
 ## Automation lanes (0.10)
 
 The velocity page has lane keys above its sliders: velocity, two automation lanes, setup. Points are solid bars in the track colour; the value in force between points is a faint white bar, so a sweep can be read at a glance.
+
+## Motion (0.12)
+
+The owner asked for animation. Everything that moves marks an event, lasts under 300 ms with an ease-out, and a touch cuts it short. Setup has a motion switch.
+
+- **Page, track or pattern change:** the new page opens in a circle from the finger, with a 3 px rim in the highlight colour.
+- **Bar change:** pads, notes and sliders slide sideways; the top bar and bar keys stay put.
+- **Wheel:** twelve circles spiral out of the hub over the page, dimmed to a quarter. The item under the finger swells.
+- **Playing:** a lit pad flashes towards white and swells as it sounds; the stop key swells on each beat.
+- **Toasts:** rise from the bottom edge and drop away.

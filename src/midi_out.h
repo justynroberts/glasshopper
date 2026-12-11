@@ -29,6 +29,8 @@ class MidiOut {
   virtual bool takeUiCommand(uint8_t &mode, uint8_t &track) { return false; }
   // Pending injected touch (SysEx 07 <x lo> <x hi> <y lo> <y hi> <down>), or false.
   virtual bool takeTouch(InjectedTouch &out) { return false; }
+  // Pending animation freeze (SysEx 08 <percent>; over 100 = run normally), or false.
+  virtual bool takeFreeze(uint8_t &percent) { return false; }
   // True once after the host asked for the MIDI-in report (SysEx 05).
   virtual bool takeDebugRequest() { return false; }
   // Send printable ASCII as F0 7D 'C' 'Y' 'D' 06 <text> F7.
@@ -79,12 +81,15 @@ class UsbMidiOut : public MidiOut {
   void sendScreenshot(const uint16_t *fb, int w, int h) override;
   bool takeDebugRequest() override;
   bool takeTouch(InjectedTouch &out) override;
+  bool takeFreeze(uint8_t &percent) override;
   void sendText(const char *text) override;
   uint32_t cinCount[16] = {};      // incoming packets by code index number
   uint32_t realtimeCount[8] = {};  // incoming F8..FF bytes, any packet type
 
  private:
   volatile bool debugRequested_ = false;
+  volatile bool freeze_ = false;
+  volatile uint8_t freezePercent_ = 127;
   static constexpr uint32_t kTouches = 32;  // filled by the sequencer task, emptied by the UI loop
   InjectedTouch touches_[kTouches];
   volatile uint32_t touchIn_ = 0, touchOut_ = 0;

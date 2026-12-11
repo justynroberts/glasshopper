@@ -23,7 +23,16 @@ bool begin();                       // after display::begin()
 void setTheme(uint8_t theme);
 uint8_t theme();
 void renderBackground(RGB tint);    // slow (~tens of ms): call on track change only
-void beginFrame();                  // copy the background into the canvas
+void beginFrame(const uint16_t *from = nullptr);  // start a frame on the background, or on another image
+
+// Page transitions, composed from two finished frames into the target.
+// iris: `to` shows inside a circle, with a rim in the given colour.
+// slide: `to` pushes `from` sideways by `shift` px (positive = leftwards)
+// within the area x < w, y >= top; the rest is already `to`.
+void iris(const uint16_t *from, const uint16_t *to, int cx, int cy, float r, RGB rim);
+void slide(const uint16_t *from, const uint16_t *to, int shift, int w, int top);
+void dim(uint16_t *out, const uint16_t *in);  // a quarter of the brightness
+uint16_t *scratch();                          // one spare frame, for the dimmed page
 
 // Frosted panel: background lightened, bright top edge, faint border.
 void glass(int x, int y, int w, int h, int radius, uint8_t fill = 22, uint8_t border = 44,

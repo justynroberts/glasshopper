@@ -81,7 +81,8 @@ struct Project {
   uint8_t clockExt;     // 1 = follow incoming MIDI clock and Start/Stop
   uint8_t clockOutOff;  // 1 = don't send clock and Start/Stop
   uint8_t theme;        // 0 = glass, 1 = flat, 2 = studio
-  uint8_t reserved[27];
+  uint8_t motionOff;    // 1 = no animations
+  uint8_t reserved[26];
   uint8_t autoCc[kTracks][kLanes];  // bits 0-6 CC number (0 = the lane's default), bit 7 = stepped, not smooth
   PatternAuto autos[kPatterns];
 };

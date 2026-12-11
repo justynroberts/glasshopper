@@ -31,6 +31,8 @@ int chainPosition();
 void queuePattern(int pattern);
 // Increments every time any track advances; the UI redraws when it changes.
 uint32_t stepCounter();
+// Quarter notes since the current pattern started.
+uint32_t beat();
 
 // Play a short note now (e.g. when a step is edited), from any task.
 void preview(uint8_t channel, uint8_t note, uint8_t vel);

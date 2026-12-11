@@ -17,6 +17,7 @@ constexpr int H = board::SCREEN_H;  // 320
 
 uint16_t *s_fb = nullptr;  // canvas framebuffer
 uint16_t *s_bg = nullptr;    // pre-rendered background, same layout
+uint16_t *s_scratch = nullptr;
 uint16_t *s_blur = nullptr;  // blurred copy: what glass panels show through
 
 // The canvas runs at rotation 1 and stores each screen column contiguously:
@@ -114,10 +115,11 @@ inline void blendRun(uint16_t *p, int n, uint16_t c, uint32_t alpha) {
 }  // namespace
 
 bool begin() {
-  s_fb = display::gfx()->getFramebuffer();
+  s_fb = display::target();
   s_bg = static_cast<uint16_t *>(heap_caps_malloc(W * H * 2, MALLOC_CAP_SPIRAM));
   s_blur = static_cast<uint16_t *>(heap_caps_malloc(W * H * 2, MALLOC_CAP_SPIRAM));
-  return s_fb && s_bg && s_blur;
+  s_scratch = static_cast<uint16_t *>(heap_caps_malloc(W * H * 2, MALLOC_CAP_SPIRAM));
+  return s_fb && s_bg && s_blur && s_scratch;
 }
 
 RGB mix(RGB a, RGB b, uint8_t t) {
@@ -225,7 +227,62 @@ void renderBackground(RGB tint) {
   for (auto &c : ch) heap_caps_free(c);
 }
 
-void beginFrame() { memcpy(s_fb, s_bg, W * H * 2); }
+void beginFrame(const uint16_t *from) {
+  s_fb = display::target();
+  memcpy(s_fb, from ? from : s_bg, W * H * 2);
+}
+
+void iris(const uint16_t *from, const uint16_t *to, int cx, int cy, float r, RGB rim) {
+  s_fb = display::target();
+  const uint16_t edge = to565(rim);
+  for (int x = 0; x < W; ++x) {
+    uint16_t *out = s_fb + x * H;
+    const uint16_t *a = from + x * H, *b = to + x * H;
+    const float dx = float(x - cx);
+    if (fabsf(dx) >= r) {
+      memcpy(out, a, H * 2);
+      continue;
+    }
+    const int half = int(sqrtf(r * r - dx * dx));
+    const int lo = constrain(H - 1 - (cy + half), 0, H), hi = constrain(H - (cy - half), 0, H);  // memory order
+    memcpy(out, a, lo * 2);
+    if (hi > lo) memcpy(out + lo, b + lo, (hi - lo) * 2);
+    if (hi < H) memcpy(out + hi, a + hi, (H - hi) * 2);
+    // The rim is 3 px measured outwards, so it runs longer where the circle is steep.
+    const float inner = fmaxf(0.f, r - 3.f);
+    if (fabsf(dx) >= inner) {  // the rim's own width at the left and right
+      for (int i = lo; i < hi; ++i) out[i] = edge;
+      continue;
+    }
+    const int thick = half - int(sqrtf(inner * inner - dx * dx));
+    if (lo > 0) for (int i = lo; i < min(hi, lo + thick + 1); ++i) out[i] = edge;
+    if (hi < H) for (int i = max(lo, hi - thick - 1); i < hi; ++i) out[i] = edge;
+  }
+}
+
+void slide(const uint16_t *from, const uint16_t *to, int shift, int w, int top) {
+  s_fb = display::target();
+  const int body = H - top;  // rows from `top` down come first in each column
+  for (int x = 0; x < W; ++x) {
+    uint16_t *out = s_fb + x * H;
+    if (x >= w) {
+      memcpy(out, to + x * H, H * 2);
+      continue;
+    }
+    const int sx = x + shift;
+    const uint16_t *src = sx < 0 ? to + (sx + w) * H : (sx >= w ? to + (sx - w) * H : from + sx * H);
+    memcpy(out, src, body * 2);
+    memcpy(out + body, to + x * H + body, top * 2);
+  }
+}
+
+void dim(uint16_t *out, const uint16_t *in) {
+  const uint32_t *a = reinterpret_cast<const uint32_t *>(in);
+  uint32_t *b = reinterpret_cast<uint32_t *>(out);
+  for (int i = 0; i < W * H / 2; ++i) b[i] = (a[i] >> 2) & 0x39E739E7;
+}
+
+uint16_t *scratch() { return s_scratch; }
 
 // Frosted glass: the pixel underneath is replaced by the blurred backdrop,
 // lightened, with a bright top edge and a faint border.
@@ -286,6 +343,10 @@ void arc(float cx, float cy, float r, float t, float a0, float a1, RGB c, uint8_
   const uint16_t col = to565(c);
   const float span = a1 - a0;
   const bool full = span >= 360.f;
+  // Inside the sweep: clockwise of the start and anticlockwise of the end (or
+  // either, past half a turn). Cross products, as atan2 per pixel is slow.
+  const float sx = sinf(a0 / 57.29578f), sy = -cosf(a0 / 57.29578f);
+  const float ex = sinf(a1 / 57.29578f), ey = -cosf(a1 / 57.29578f);
   for (int x = int(cx - r - 1); x <= int(cx + r + 1); ++x) {
     for (int y = int(cy + r + 1); y >= int(cy - r - 1); --y) {
       const float dx = x + 0.5f - cx, dy = y + 0.5f - cy;
@@ -295,9 +356,8 @@ void arc(float cx, float cy, float r, float t, float a0, float a1, RGB c, uint8_
       const float cov = fminf(r + 0.5f - d, d - (r - t) + 0.5f);
       if (cov <= 0) continue;
       if (!full) {
-        float ang = atan2f(dx, -dy) * 57.29578f;  // clockwise from 12 o'clock
-        float rel = fmodf(ang - a0 + 720.f, 360.f);
-        if (rel > span) continue;
+        const bool after = sx * dy - sy * dx >= 0, before = ex * dy - ey * dx <= 0;
+        if (span <= 180.f ? !(after && before) : !(after || before)) continue;
       }
       plot(x, y, col, uint32_t(alpha * fminf(cov, 1.f)));
     }

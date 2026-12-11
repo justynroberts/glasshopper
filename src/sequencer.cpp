@@ -372,6 +372,7 @@ int queuedPattern() { return s_next; }
 int chainPosition() { return s_chainPos; }
 void queuePattern(int pattern) { s_next = (pattern == s_cur) ? -1 : constrain(pattern, 0, kPatterns - 1); }
 uint32_t stepCounter() { return s_stepCounter; }
+uint32_t beat() { return s_tick / kPpqn; }
 
 void preview(uint8_t channel, uint8_t note, uint8_t vel) {
   const Msg m{0, channel, note, vel};
