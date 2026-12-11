@@ -19,6 +19,7 @@ void clearPattern(Project &p, int pattern) {
   PatternData &d = p.patterns[pattern];
   memset(&p.autos[pattern], 0, sizeof(PatternAuto));
   memset(&p.chords[pattern], 0, sizeof(PatternChords));
+  memset(&p.grooves[pattern], 0, sizeof(PatternGrooves));
   for (int t = 0; t < kTracks; ++t) {
     TrackSeq &ts = d.tracks[t];
     ts.length = kPageSteps;  // one bar of 1/16

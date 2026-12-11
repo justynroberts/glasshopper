@@ -14,9 +14,10 @@ Current state: 16 tracks × 16 patterns, up to 64 steps per track with a per-tra
 pio run                                  # build (env jc3248w535)
 pio run -t upload                        # flash over USB MIDI, no buttons (see below)
 PLATFORMIO_BUILD_FLAGS=-DSELFTEST pio run -t upload   # sends C4 every second, for testing MIDI
-.venv/bin/python tools/screenshot.py out.png [view track]  # grab the screen over MIDI (view: 0 pads, 1 notes, 2 velocity, 3 track, 4 song, 5 files, 6 tracks, 7 setup, 8 key, 9 step, 10 tools, 11 tempo panel, 12 automation setup, 13 menu wheel, 14 rename, 15 bluetooth; add 64 to track for the flat theme, 32 for glass)
+.venv/bin/python tools/screenshot.py out.png [view track]  # grab the screen over MIDI (view: 0 pads, 1 notes, 2 velocity, 3 track, 4 song, 5 files, 6 tracks, 7 setup, 8 key, 9 step, 10 tools, 11 tempo panel, 12 automation setup, 13 menu wheel, 14 rename, 15 bluetooth, 16 arp, 17 rhythm library; add 64 to track for the flat theme, 32 for glass)
 python3 tools/gen_icons.py <iconify solar icons.json> > src/icons.h   # after changing the icon list
 pio test -e native                       # host tests: data model, save format, BLE MIDI packets
+python3 tools/release_web.py             # after pio run: copy the build to docs/firmware for the website's installer
 .venv/bin/python tools/hwtest.py         # plays the board and checks its MIDI; saves and restores the project via SD slot 16
 pio run -e diag -t upload --upload-port /dev/cu.usbmodemXXXX   # USB-Serial/JTAG build with Serial logs, no MIDI
 ```
@@ -42,6 +43,7 @@ The Homebrew `esptool` is broken (dead Python path). Use PlatformIO's bundled on
 - `src/storage.*`: the project goes to LittleFS two seconds after the last edit when stopped. Never write internal flash while playing: it stalls both cores. While playing, a background task saves a copy to the TF card instead (`auto0.cyd`/`auto1.cyd` in turn); at boot the highest revision wins.
 - `src/project_file.*`, `src/codec.*`: the file format shared by flash and card: header (`CYD5`, revision, device, sizes, CRC), then the packed `Project`. Unpacked v4 files still load.
 - `src/midi_ble.*`, `src/ble_midi_codec.h`: BLE MIDI as central (NimBLE) on its own task on core 1. `UsbAndBleOut` in `main.cpp` sends to both and merges incoming notes and clock.
+- `src/groove.*`: the arp and the rhythm library, pure logic with host tests. Rhythms are strings, one character per slot; the key is in `groove.h`. Ids are saved in projects: add to a group's end, never reorder. Settings are a `Groove` per track per pattern (`Project::grooves`). In `sequencer.cpp`, a step that is on sets the held chord (`s_player`), and `advancePlayer()` plays it on every tick. A `Player` is kept even while the arp is off, so that switching it on joins in at once.
 - Recording: `seq::record()`; `onNote` in `sequencer.cpp` writes to the project from core 0 and bumps `recorded()`, which the UI turns into a redraw and a save.
 - `src/sdcard.*`: the TF card on SPI3 (CS 10, MOSI 11, SCK 12, MISO 13; confirmed on hardware). Files are `/cydsynth/p01.cyd`…`p16.cyd`. Used from two tasks, so every function takes the lock.
 - `src/gfx.*`: compositing on the canvas framebuffer: the backdrop, glass panels, antialiased circles/arcs and tinted icon masks. The canvas is at rotation 1, so screen (x, y) is `fb[x*320 + 319-y]`.
@@ -53,6 +55,10 @@ The Homebrew `esptool` is broken (dead Python path). Use PlatformIO's bundled on
 ## SysEx commands (F0 7D 'C' 'Y' 'D' <cmd> … F7)
 
 `01` reboots to the bootloader, `02` sends a screenshot (one message per column), `04 <view> <track>` switches the UI, `05` replies with a MIDI-in report (`tools/midi_report.py`), and `07 <x lo> <x hi> <y lo> <y hi> <down>` injects a touch (`tools/touch.py X Y`). With 04 and 07 together, a script can drive the UI and listen for the MIDI it sends. Details are in `src/midi_out.h`.
+
+## Web installer
+
+`docs/site/flash.js` installs `docs/firmware/` over Web Serial with a self-hosted esptool-js. It writes the four parts separately, so NVS and LittleFS (the project) survive, then resets through the RTC watchdog by register writes, because of the USB rule above. Run `tools/release_web.py` after a version bump, or the site keeps offering the old build. The board can be sent to update mode from the page over Web MIDI (SysEx 01).
 
 ## Automation
 

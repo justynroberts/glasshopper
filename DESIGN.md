@@ -47,6 +47,12 @@ The owner asked for animation. Everything that moves marks an event, lasts under
 - **Tracks page:** cells are 47 px tall to fit a row of four modes (select, mute, solo, rename), so several tracks can be muted or soloed with single taps.
 - **Rename:** ten keys across, 45 × 48 px, the one page below the usual 55 × 50 minimum.
 
+## Arp and rhythms (0.14)
+
+- The wheel's "key" place went to "arp"; the key picker stays on the track page.
+- A rhythm is drawn, not described: one bar per slot, height is loudness, joined bars are held. In riffs the height is the note. The same drawing is used in the library keys and, larger, on the arp page with the playhead under it.
+- Every change is heard while playing, so there is no preview or apply key.
+
 ## Website (docs/)
 
 GitHub Pages serves `docs/`: `index.html` is hand-written, `guide.md` and `device.md` go through `_layouts/default.html`. No build step.

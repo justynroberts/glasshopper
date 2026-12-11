@@ -73,6 +73,23 @@ struct PatternChords {
   uint8_t v[kTracks][kSteps][kVoices - 1];
 };
 
+// How a track plays its held notes in one pattern: the arp page (groove.h).
+// All-zero is off, and the default for every field.
+struct Groove {
+  uint8_t rhythm;   // library id, 0 = none
+  uint8_t order;    // groove::Order, 0 = all notes together
+  uint8_t rate;     // slot length: rate index + 1, 0 = 1/16
+  uint8_t octaves;  // extra octaves, 0..3
+  uint8_t gate;     // note length in 5% of a slot, 0 = 75%
+  uint8_t flags;    // bit 0: follow each step's own length instead of holding to the next;
+                    // bit 1: every chord starts the rhythm again
+  uint8_t reserved[2];
+};
+constexpr uint8_t kGrooveNoHold = 1, kGrooveRestart = 2;
+struct PatternGrooves {
+  Groove t[kTracks];
+};
+
 struct Project {
   uint16_t bpm;      // 40..240
   uint8_t swing;     // 50..75 (%), delays every second step
@@ -93,6 +110,7 @@ struct Project {
   uint8_t autoCc[kTracks][kLanes];  // bits 0-6 CC number (0 = the lane's default), bit 7 = stepped, not smooth
   PatternAuto autos[kPatterns];
   PatternChords chords[kPatterns];
+  PatternGrooves grooves[kPatterns];
 };
 
 // Smallest saved project still accepted: the layout before keyRoot.

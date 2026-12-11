@@ -18,6 +18,7 @@ Every picture here was captured from the board itself.
 - 16 tracks (drum, lead or chord), 16 patterns, and a song mode that chains them
 - Up to 64 steps per track; each track has its own length and speed, from 1/32 to 1/4
 - Per step: note, velocity, length, chance and repeats
+- An arpeggiator with eight note orders, and 96 rhythm patterns and riffs for chords and single notes
 - Two automation lanes per track, sent as control changes, smooth or stepped
 - Swing, euclidean rhythms, random, shift and double
 - Records notes from a MIDI keyboard
@@ -37,7 +38,9 @@ In the [hardware test](tools/hwtest.py), sixteenth notes at 137 bpm land within 
 
 ## Install
 
-With [PlatformIO](https://platformio.org/install/cli):
+**From the browser:** open [the website](https://justynroberts.github.io/glasshopper/#install) in Chrome or Edge on a computer, plug the board in while holding **BOOT**, and press Install. Updating this way keeps your songs.
+
+**From source,** with [PlatformIO](https://platformio.org/install/cli):
 
 ```bash
 git clone https://github.com/justynroberts/glasshopper.git
@@ -62,6 +65,7 @@ The [user guide](docs/guide.md) covers every page, plus Ableton Live and Bluetoo
 | | |
 |---|---|
 | USB MIDI, timing, chords, recording, saving | Checked on hardware by the test script |
+| Arpeggiator and rhythms | Checked on hardware by the test script |
 | Bluetooth MIDI | New. The radio and search run without upsetting the timing, but it has not been tried with a real instrument yet |
 | Following a DAW's clock | Works with a test clock; not confirmed with Ableton Live |
 | Other boards | Not supported |
@@ -73,10 +77,11 @@ pio run                              # build
 pio test -e native                   # data model, save format and BLE packet tests, on your computer
 .venv/bin/python tools/hwtest.py     # plays a connected board and checks the MIDI it sends
 .venv/bin/python tools/screenshot.py out.png
+python3 tools/release_web.py         # put the build where the website installs it from
 ```
 
 The first upload creates `.venv`. [CLAUDE.md](CLAUDE.md) describes the architecture and the traps of this board; [DESIGN.md](DESIGN.md) covers the interface.
 
 ## Licence
 
-[MIT](LICENSE), made by [FintonLabs](https://fintonlabs.com). Icons: [Solar](https://github.com/480-Design/Solar-Icon-Set) by 480 Design, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Built on GFX Library for Arduino, U8g2 and NimBLE-Arduino, which have their own licences.
+[MIT](LICENSE), made by [FintonLabs](https://fintonlabs.com). Icons: [Solar](https://github.com/480-Design/Solar-Icon-Set) by 480 Design, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Built on GFX Library for Arduino, U8g2 and NimBLE-Arduino, which have their own licences. The website installs with Espressif's [esptool-js](https://github.com/espressif/esptool-js) (Apache 2.0).

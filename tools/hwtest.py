@@ -75,6 +75,9 @@ act = lambda i: (33 + i * 59, 282)
 slot = lambda i: (45 + (i % 4) * 87, 89 + (i // 4) * 66)
 cell = lambda i: (61 + (i % 4) * 119, 83 + (i // 4) * 51)
 mode = lambda i: (61 + i * 119, 291)
+order = lambda i: (61 + (i % 4) * 119, 151 + (i // 4) * 50)
+group = lambda i: (33 + i * 59, 83)
+rhythm = lambda i: (61 + (i % 4) * 119, 136 + (i // 4) * 52)
 PLAY = (36, 29)
 
 
@@ -105,7 +108,12 @@ def main():
     tap(*pat(14))
     clear_pattern()
 
-    # Straight sixteenths
+    # Straight sixteenths, whatever swing the project has (the card puts it back)
+    view(3)
+    tap(440, 108)
+    for _ in range(5):
+        tap(62, 250)
+    tap(300, 250)
     view(0)
     for i in range(4):
         tap(*pad(i))
@@ -192,6 +200,60 @@ def main():
         else:
             groups.append((t, [note]))
     check("chord", len(groups) > 1 and all(len(g[1]) == 3 for g in groups), f"{groups[0][1] if groups else 'nothing'}")
+
+    # Arp and rhythms on that chord (step 1, held to the end of the bar)
+    chord_notes = sorted(groups[0][1])
+    view(16)
+    tap(*order(1))  # up
+    ev, _ = listen(6)
+    n = ons(ev)
+    gaps = [b[0] - a[0] for a, b in zip(n, n[1:])]
+    seq = [x[1] for x in n]
+    rises = sum(chord_notes.index(b) == (chord_notes.index(a) + 1) % 3 for a, b in zip(seq, seq[1:]) if a in chord_notes and b in chord_notes)
+    check("arp up", set(seq) == set(chord_notes) and rises >= len(seq) * 0.85 and abs(statistics.mean(gaps) - step) < 0.001
+          and max(gaps) - min(gaps) < 0.006, f"{seq[:8]}, range {min(gaps)*1000:.1f}-{max(gaps)*1000:.1f} ms")
+    tap(*order(0))
+    tap(240, 90)  # library
+    tap(*group(4))
+    tap(*rhythm(0))  # son 3-2, whole chords
+    ev, _ = listen(8)
+    n = ons(ev)
+    hits = []
+    for t, note, _ in n:
+        if not hits or t - hits[-1][0] > 0.02:
+            hits.append((t, set()))
+        hits[-1][1].add(note)
+    g = [round((b[0] - a[0]) / step) for a, b in zip(hits, hits[1:])]
+    son = [3, 3, 4, 2, 4]
+    check("son clave on the chord", all(len(h[1]) == 3 for h in hits[1:-1]) and
+          any(all(x == son[(i + r) % 5] for i, x in enumerate(g)) for r in range(5)), f"gaps in sixteenths {g[:10]}")
+    tap(*group(6))
+    tap(*rhythm(0))  # climb
+    seq = [x[1] for x in ons(listen(4)[0])]
+    check("climb riff", set(seq) == set(chord_notes + [chord_notes[0] + 12]), f"{seq[:8]}")
+    tap(62, 293)  # none
+    waits = []
+    for _ in range(4):  # switched on at any point in the bar, it joins the chord already playing
+        tap(62, 293, gap=0.53)
+        out.send_message(sysex(*rhythm(0), True))
+        t0 = time.time()
+        while inp.get_message():
+            pass
+        while time.time() - t0 < 3:
+            m = inp.get_message()
+            if m and m[0][0] == 0x90 | (CH - 1) and m[0][2]:
+                break
+        waits.append(time.time() - t0)
+        out.send_message(sysex(*rhythm(0), False))
+        time.sleep(0.2)
+        tap(62, 293)
+    check("arp joins in mid-bar", max(waits) < step * 2 + 0.1, "waited " + ", ".join(f"{w*1000:.0f}" for w in waits) + " ms")
+    tap(418, 293)  # done
+    ev, _ = listen(4)
+    check("arp off again", len(ons(ev)) <= 9, f"{len(ons(ev))} notes")
+    for _ in range(17):  # seventeen changes back to before the arp
+        view(10)
+        tap(298, 281, gap=0.4)
 
     # Undo twice, redo once
     view(10)

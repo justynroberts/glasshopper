@@ -16,6 +16,8 @@
     track: ["Track", "Channel, program, length, speed and swing."],
     tools: ["Tools", "Even spreads, random, double and shift."],
     key: ["Key", "Pick a key and the notes grid hides everything outside it."],
+    arp: ["Arp", "Eight note orders, or a rhythm. Tap the rhythm for the library."],
+    rhythms: ["Rhythms", "96 patterns and riffs, for chords and single notes."],
     tracks: ["Tracks", "Sixteen of them. Select, mute, solo or rename."],
     song: ["Song", "Sixteen patterns above, the running order below."],
     files: ["Files", "Sixteen projects on a memory card."],
@@ -24,7 +26,7 @@
     tempo: ["Tempo", "Big keys, so a stray finger can't change anything else."],
     menu: ["Menu", "Tap a page, or hold and slide to it. The middle goes back."],
   };
-  const WHEEL = ["pads", "notes", "velocity", "automate", "track", "tools", "key", "tracks", "song", "files", "setup"];
+  const WHEEL = ["pads", "notes", "velocity", "automate", "track", "tools", "arp", "tracks", "song", "files", "setup"];
   let page = "pads", back = "pads";
 
   const pads = Array.from({ length: 16 }, (_, i) => ({ to: "step", label: `Edit step ${i + 1}`, r: [6 + (i % 4) * 104, 60 + (i >> 2) * 66, 96, 58] }));
@@ -35,6 +37,8 @@
     track: [{ to: "key", label: "Key", r: [85, 190, 74, 126] }, { to: "tools", label: "Tools", r: [322, 190, 74, 126] }],
     tools: [{ to: "track", label: "Done", r: [360, 246, 112, 70] }],
     key: [{ to: "notes", label: "Done", r: [346, 272, 130, 44] }],
+    arp: [{ to: "rhythms", label: "Rhythm library", r: [68, 60, 344, 62] }],
+    rhythms: [{ to: "arp", label: "Done", r: [363, 270, 111, 46] }],
     files: [{ to: "setup", label: "Setup", r: [354, 258, 120, 58] }],
     step: [{ to: "pads", label: "Done", r: [384, 222, 92, 94] }],
     tempo: [{ to: "back", label: "Done", r: [243, 188, 112, 128] }],

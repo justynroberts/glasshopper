@@ -7,6 +7,8 @@
 #include <freertos/queue.h>
 #include <freertos/task.h>
 
+#include "groove.h"
+
 namespace seq {
 namespace {
 
@@ -173,6 +175,87 @@ void advanceRamps() {  // once per engine tick
   }
 }
 
+// Grooves: the step whose notes a track is holding, and where its arp is.
+struct Player {
+  int16_t src;    // step, -1 = nothing held
+  int32_t left;   // engine ticks until it lets go, -1 = held until the next chord
+  uint32_t age;   // engine ticks since the chord started
+  uint32_t hits;  // since the chord started
+  uint8_t ch, count, notes[kVoices];  // the last hit, to cut it when the chord changes
+};
+Player s_player[kTracks];
+volatile int8_t s_grooveSlot[kTracks];  // slot of the rhythm last reached, -1 = none
+
+void stopPlayers() {
+  for (int t = 0; t < kTracks; ++t) {
+    s_player[t] = {-1, -1, 0, 0, 0, 0, {}};
+    s_grooveSlot[t] = -1;
+  }
+}
+
+void cutPlayer(int t) {
+  Player &pl = s_player[t];
+  for (Pending &p : s_pending) {
+    for (int i = 0; p.used && i < pl.count; ++i) {
+      if (p.ch != pl.ch || p.note != pl.notes[i]) continue;
+      s_out->noteOff(p.ch, p.note);
+      p.used = false;
+    }
+  }
+  pl.count = 0;
+}
+
+void playSlot(int t, const Groove &g, uint32_t k) {
+  Player &pl = s_player[t];
+  const int len = groove::slotCount(g);
+  s_grooveSlot[t] = int8_t(k % len);
+  s_stepCounter++;
+  const groove::Slot slot = groove::slotAt(g, k, pl.hits == 0);
+  if (slot.kind == groove::Slot::Rest) return;
+  uint8_t chord[kVoices], notes[kVoices];
+  const int count = stepNotes(*s_proj, s_cur, t, pl.src, chord);  // read now, so edits are heard at once
+  if (!count) {
+    pl.src = -1;
+    return;
+  }
+  const int n = groove::pick(g, slot, chord, count, pl.hits++, k / len, esp_random(), s_proj->keyRoot % 12, s_proj->scale,
+                             notes);
+  if (silent(t)) return;
+  const uint8_t vel = groove::velocity(s_proj->patterns[s_cur].tracks[t].steps[pl.src].vel, slot.accent);
+  int64_t ticks20 = int64_t(groove::slotTicks(g)) * (slot.ties * 20 + groove::gateIndex(g));
+  if (pl.left >= 0) ticks20 = std::min<int64_t>(ticks20, int64_t(pl.left) * 20);
+  pl.ch = s_proj->cfg[t].channel;
+  pl.count = uint8_t(n);
+  for (int i = 0; i < n; ++i) trigger(pl.ch, pl.notes[i] = notes[i], vel, ticks20 * s_tickUs / 20);
+}
+
+// Once per engine tick, after the track's own step.
+void advancePlayer(int t, uint32_t stepTicks, uint32_t swingTicks) {
+  Player &pl = s_player[t];
+  const Groove &g = s_proj->grooves[s_cur].t[t];
+  if (pl.src < 0) return;
+  if (pl.left == 0) {
+    pl.src = -1;
+    s_grooveSlot[t] = -1;
+    return;
+  }
+  const uint32_t ticks = groove::slotTicks(g);
+  if (!groove::active(g, s_proj->cfg[t].type)) {
+    s_grooveSlot[t] = -1;  // off, but keeping its place: switched on, it joins in at once
+  } else if (g.flags & kGrooveRestart) {
+    if (pl.age % ticks == 0) playSlot(t, g, pl.age / ticks);
+  } else {  // the rhythm runs with the pattern; swing only ever moves a slot later
+    const uint32_t k = s_tick / ticks;
+    for (uint32_t back = 0; back <= 4 && back <= k; ++back) {
+      if (groove::slotStart(g, k - back, stepTicks, swingTicks) != s_tick) continue;
+      playSlot(t, g, k - back);
+      break;
+    }
+  }
+  pl.age++;
+  if (pl.left > 0) pl.left--;
+}
+
 void playStep(int t, uint32_t n) {
   const TrackConfig &cfg = s_proj->cfg[t];
   const TrackSeq &tr = s_proj->patterns[s_cur].tracks[t];
@@ -184,8 +267,10 @@ void playStep(int t, uint32_t n) {
   s_ratchet[t].left = 0;
   const bool skip = s_skip[t] == int32_t(n);
   s_skip[t] = -1;
-  if (silent(t)) return;
-  automationStep(t, pos, len, rateTicks(tr.rate));  // before the note it belongs to
+  const bool quiet = silent(t);
+  if (!quiet) automationStep(t, pos, len, rateTicks(tr.rate));  // before the note it belongs to
+  const Groove &gr = s_proj->grooves[s_cur].t[t];
+  const bool grooving = groove::active(gr, cfg.type);
   uint8_t notes[kVoices];
   const int count = stepNotes(*s_proj, s_cur, t, pos, notes);
   if (!count || skip) return;
@@ -194,6 +279,12 @@ void playStep(int t, uint32_t n) {
   // Gate scales with the step length (gate is stored in 1/16-step ticks).
   const uint32_t stepTicks = rateTicks(tr.rate);
   int64_t gateTicks = int64_t(st.gate) * stepTicks / kTicksPer16th;
+  cutPlayer(t);
+  Player &pl = s_player[t];
+  pl.src = int16_t(pos);
+  pl.left = (gr.flags & kGrooveNoHold) ? std::max<int32_t>(1, int32_t(gateTicks)) : -1;
+  pl.age = pl.hits = 0;
+  if (grooving || quiet) return;  // grooving: the step sets the chord and advancePlayer() plays it
   const int hits = stepRepeats(st);
   if (hits > 1) {
     const uint32_t interval = stepTicks / hits;
@@ -218,7 +309,10 @@ void patternEnd() {
     s_next = -1;
   }
   s_tick = 0;
-  if (s_cur != before) stopRamps();
+  if (s_cur != before) {
+    stopRamps();
+    stopPlayers();
+  }
   for (Ratchet &r : s_ratchet) r.left = 0;
 }
 
@@ -245,6 +339,7 @@ void onTick() {
       r.left--;
       r.next += r.interval;
     }
+    advancePlayer(t, stepTicks, swingTicks);
   }
   s_tick++;
 }
@@ -331,6 +426,7 @@ void task(void *) {
       s_tick = 0;
       s_next = -1;
       stopRamps();
+      stopPlayers();
       for (Ratchet &r : s_ratchet) r.left = 0;
       for (int32_t &k : s_skip) k = -1;
       if (s_proj->songMode && s_proj->chainLen > 0) {
@@ -360,6 +456,7 @@ void task(void *) {
       for (int t = 0; t < kTracks; ++t) {
         s_pos[t] = -1;
       }
+      stopPlayers();
       s_stepCounter++;
     }
 
@@ -391,6 +488,7 @@ void begin(MidiOut *out, Project *project) {
   for (int t = 0; t < kTracks; ++t) {
     s_pos[t] = -1;
   }
+  stopPlayers();
   s_tickUs = periodUs(project->bpm);
   s_previewQ = xQueueCreate(16, sizeof(Msg));
   out->setRealtimeHandler(onRealtime);
@@ -436,6 +534,7 @@ void setBpm(uint16_t bpm) {
 }
 
 int8_t position(int track) { return s_pos[track]; }
+int8_t grooveSlot(int track) { return s_grooveSlot[track]; }
 int currentPattern() { return s_cur; }
 int queuedPattern() { return s_next; }
 int chainPosition() { return s_chainPos; }

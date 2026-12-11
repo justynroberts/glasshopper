@@ -1,0 +1,31 @@
+{
+  "version": "0.14.0",
+  "chip": "ESP32-S3",
+  "flash": "16MB",
+  "parts": [
+    {
+      "file": "bootloader.bin",
+      "address": 0,
+      "size": 20256,
+      "md5": "856609563176971fa3d92b344a596fd5"
+    },
+    {
+      "file": "partitions.bin",
+      "address": 32768,
+      "size": 3072,
+      "md5": "118cbdbfce82eb12bbdeb7c59af2fce8"
+    },
+    {
+      "file": "boot_app0.bin",
+      "address": 57344,
+      "size": 8192,
+      "md5": "e6327541e2dc394ca2c3b3280ac0f39f"
+    },
+    {
+      "file": "firmware.bin",
+      "address": 65536,
+      "size": 1029408,
+      "md5": "c1e59b29d813377575d3fa9b4c967e85"
+    }
+  ]
+}

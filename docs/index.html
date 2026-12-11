@@ -5,7 +5,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Glasshopper: a touch MIDI sequencer for a 3.5 inch ESP32 screen</title>
-<meta name="description" content="16 tracks, chords, automation and songs on a 3.5 inch touch screen. Open source firmware for the Guition JC3248W535.">
+<meta name="description" content="16 tracks, chords, arps, automation and songs on a 3.5 inch touch screen. Open source firmware for the Guition JC3248W535.">
 <meta property="og:title" content="Glasshopper">
 <meta property="og:description" content="A 16-track touch MIDI sequencer for a 3.5 inch ESP32 screen.">
 <meta property="og:image" content="https://justynroberts.github.io/glasshopper/site/glass/pads.png">
@@ -47,6 +47,7 @@
     <button type="button" data-compare="pads" aria-pressed="true">Pads</button>
     <button type="button" data-compare="notes" aria-pressed="false">Notes</button>
     <button type="button" data-compare="automate" aria-pressed="false">Automate</button>
+    <button type="button" data-compare="arp" aria-pressed="false">Arp</button>
     <button type="button" data-compare="tracks" aria-pressed="false">Tracks</button>
     <button type="button" data-compare="song" aria-pressed="false">Song</button>
     <button type="button" data-compare="menu" aria-pressed="false">Menu</button>
@@ -63,6 +64,8 @@
   <div class="does">
     <div><img data-view="notes" src="site/glass/notes.png" width="480" height="320" alt="Notes page with chords" loading="lazy"><h3>Chords that stay in key</h3><p>Up to four notes per step. Set a key and the grid only shows notes that fit.</p></div>
     <div><img data-view="automate" src="site/glass/automate.png" width="480" height="320" alt="Automation page with a drawn curve" loading="lazy"><h3>Automation by finger</h3><p>Two lanes per track, smooth or stepped. Draw a filter sweep and hear it at once.</p></div>
+    <div><img data-view="arp" src="site/glass/arp.png" width="480" height="320" alt="Arp page" loading="lazy"><h3>An arp for every track</h3><p>Hold a chord with one step and let it run: eight orders, up to four octaves.</p></div>
+    <div><img data-view="rhythms" src="site/glass/rhythms.png" width="480" height="320" alt="Rhythm library" loading="lazy"><h3>96 rhythms and riffs</h3><p>House stabs, claves, trance gates and bass lines, for chords or single notes.</p></div>
     <div><img data-view="step" src="site/glass/step.png" width="480" height="320" alt="Step editor" loading="lazy"><h3>Detail on every step</h3><p>Velocity, length, the chance it plays, and up to four quick repeats.</p></div>
     <div><img data-view="song" src="site/glass/song.png" width="480" height="320" alt="Song page" loading="lazy"><h3>Patterns into songs</h3><p>Sixteen patterns, queued live or chained in order.</p></div>
   </div>
@@ -99,21 +102,36 @@
 
 <section id="install"><div class="wrap">
   <h2>Install</h2>
-  <p>You need <a href="https://platformio.org/install/cli">PlatformIO</a> and a USB-C data cable. The first time, hold BOOT while plugging the board in. After that, updates need no buttons.</p>
-  <pre id="commands"><code>git clone https://github.com/justynroberts/glasshopper.git
+  <p>Straight from this page, in Chrome or Edge on a computer. Updating keeps your songs.</p>
+  <div class="split steps">
+    <ol>
+      <li><h3>Plug the board in</h3><p>First time: hold BOOT while you connect the USB-C cable. The screen stays blank.</p><p>Already on Glasshopper? Plug it in normally and <button class="inline" type="button" id="restart-key">restart it for the update</button>.</p></li>
+      <li><h3>Press install</h3><p>Pick <b>USB JTAG/serial debug unit</b> from the list your browser shows. It takes a few seconds.</p>
+        <button class="key main" type="button" id="install-key">Install</button>
+        <progress id="install-bar" max="1" value="0" aria-label="Install progress" hidden></progress>
+        <p id="install-text" role="status"></p></li>
+    </ol>
+    <div>
+      <h3>Or build it yourself</h3>
+      <p>With <a href="https://platformio.org/install/cli">PlatformIO</a> and the board plugged in the same way:</p>
+      <pre id="commands"><code>git clone https://github.com/justynroberts/glasshopper.git
 cd glasshopper
 pio run -t upload</code></pre>
-  <button class="key copy" type="button" id="copy">Copy commands</button>
+      <button class="key copy" type="button" id="copy">Copy commands</button>
+    </div>
+  </div>
+  <p class="warn">This replaces whatever is on the board, and only the Guition JC3248W535 will work. The installer checks the chip and memory size first, but it can't tell apart two boards that share both.</p>
 </div></section>
 </main>
-<footer><div class="wrap">Every screen here was captured from the device. MIT licence. Made by <a href="https://fintonlabs.com">FintonLabs</a>.</div></footer>
+<footer><div class="wrap">Every screen here was captured from the device. MIT licence. Installer built on <a href="https://github.com/espressif/esptool-js">esptool-js</a>. Made by <a href="https://fintonlabs.com">FintonLabs</a>.</div></footer>
 <dialog id="about" aria-labelledby="about-title">
-  <h2 id="about-title">Glasshopper 0.13.0</h2>
+  <h2 id="about-title">Glasshopper 0.14.0</h2>
   <p>Made by <a href="https://fintonlabs.com" target="_blank" rel="noopener">FintonLabs</a></p>
   <p>Icons on the device: Solar by 480 Design, CC BY 4.0. Typeface here: Barlow, SIL Open Font License.</p>
   <button class="key" type="button" data-close>Close</button>
 </dialog>
 <script src="site/about.js"></script>
 <script src="site/tour.js"></script>
+<script type="module" src="site/flash.js"></script>
 </body>
 </html>

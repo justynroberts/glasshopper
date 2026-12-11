@@ -7,6 +7,7 @@
 #include "board.h"
 #include "display.h"
 #include "gfx.h"
+#include "groove.h"
 #include "icons.h"
 #include "midi_ble.h"
 #include "sdcard.h"
@@ -19,7 +20,7 @@ using gfx::RGB;
 namespace ui {
 namespace {
 
-const char *kVersion = "0.13.0";
+const char *kVersion = "0.14.0";
 
 // ---- Colour ------------------------------------------------------------------
 // Every track has its own hue (OP-Z style); it tints the backdrop, lit pads
@@ -71,7 +72,7 @@ const Rect kMenu{324, 4, 152, 50};
 constexpr int kBodyY = 60;
 constexpr int kBodyH = 256;
 
-enum View : uint8_t { V_PADS, V_NOTES, V_VEL, V_TRACK, V_SONG, V_FILES, V_TRACKS, V_INFO, V_KEY, V_STEP, V_TOOLS, V_VALUE, V_AUTO, V_MENU, V_NAME, V_BLE };
+enum View : uint8_t { V_PADS, V_NOTES, V_VEL, V_TRACK, V_SONG, V_FILES, V_TRACKS, V_INFO, V_KEY, V_STEP, V_TOOLS, V_VALUE, V_AUTO, V_MENU, V_NAME, V_BLE, V_ARP, V_RHYTHM };
 
 // The wheel: twelve places, like a clock. It opens from the menu key; an item
 // answers anywhere in its slice, out to the edge of the screen.
@@ -80,10 +81,10 @@ struct MenuItem {
   const Icon *icon;
 };
 constexpr int kMenuItems = 12;
-enum MenuId : uint8_t { M_PADS, M_NOTES, M_VEL, M_AUTO, M_TRACK, M_TOOLS, M_KEY, M_TRACKS, M_SONG, M_FILES, M_SETUP, M_UNDO };
+enum MenuId : uint8_t { M_PADS, M_NOTES, M_VEL, M_AUTO, M_TRACK, M_TOOLS, M_ARP, M_TRACKS, M_SONG, M_FILES, M_SETUP, M_UNDO };
 const MenuItem kMenuTable[kMenuItems] = {
     {"pads", &kIcon_steps},   {"notes", &kIcon_notes},   {"velocity", &kIcon_velocity}, {"automate", &kIcon_auto},
-    {"track", &kIcon_track},  {"tools", &kIcon_tools},   {"key", &kIcon_key},           {"tracks", &kIcon_tracks},
+    {"track", &kIcon_track},  {"tools", &kIcon_tools},   {"arp", &kIcon_arp},           {"tracks", &kIcon_tracks},
     {"song", &kIcon_song},    {"files", &kIcon_sd},      {"setup", &kIcon_setup},       {"undo", &kIcon_undo},
 };
 constexpr int kWheelX = 240, kWheelY = 160, kWheelR = 126, kWheelItem = 62, kWheelHub = 60;
@@ -137,6 +138,17 @@ Rect rootRect(int i) { return {int16_t(6 + (i % 6) * 79), int16_t(kBodyY + (i / 
 Rect scaleRect(int i) { return {int16_t(6 + (i % 4) * 119), int16_t(kBodyY + 106 + (i / 4) * 50), 113, 46}; }
 const Rect kKeyDone{346, 272, 130, 44};
 
+// Arp page: the rhythm with a key either side, eight orders, three knobs, two switches.
+const Rect kArpPrev{6, kBodyY, 56, 62}, kArpBox{68, kBodyY, 344, 62}, kArpNext{418, kBodyY, 56, 62};
+Rect orderRect(int i) { return {int16_t(6 + (i % 4) * 119), int16_t(128 + (i / 4) * 50), 111, 46}; }
+constexpr int kArpKnobTop = 230, kArpKnobCy = 264, kArpKnobR = 29;
+int arpKnobCx(int i) { return 44 + i * 84; }
+Rect arpKeyRect(int i) { return {int16_t(262 + i * 110), 230, 104, 86}; }
+// Rhythm library: eight groups, then the twelve in the open one.
+Rect groupRect(int i) { return {int16_t(6 + i * 59), kBodyY, 55, 46}; }
+Rect rhythmRect(int i) { return {int16_t(6 + (i % 4) * 119), int16_t(112 + (i / 4) * 52), 111, 48}; }
+const Rect kRhythmOff{6, 270, 111, 46}, kRhythmDone{363, 270, 111, 46};
+
 // Files: 4 x 4 slots and a side column (card, save, load, about).
 Rect slotRect(int i) { return {int16_t(6 + (i % 4) * 87), int16_t(kBodyY + (i / 4) * 66), 79, 58}; }
 Rect sideRect(int i) { return {354, int16_t(kBodyY + i * 66), 120, 58}; }
@@ -166,6 +178,7 @@ enum Field : uint8_t {
   F_SNOTE, F_SVEL, F_SGATE, F_SCHANCE, F_SREP,       // the step being edited
   F_EHITS, F_EROT,                                   // euclidean generator
   F_CC,                                              // automation lane: control number
+  F_GRATE, F_GOCT, F_GGATE,                          // arp: speed, octaves, note length
   F_NONE
 };
 struct KnobDef {
@@ -183,6 +196,11 @@ const KnobDef kStepKnobs[5] = {
     {F_SNOTE, "note", &kIcon_note, gfx::kWhite}, {F_SVEL, "velocity", &kIcon_velocity, kBlue},
     {F_SGATE, "length", &kIcon_length, kOrange}, {F_SCHANCE, "chance", &kIcon_random, kGreen},
     {F_SREP, "repeat", &kIcon_double, kYellow},
+};
+
+const KnobDef kArpKnobs[3] = {
+    {F_GRATE, "speed", &kIcon_tempo, kYellow}, {F_GOCT, "octaves", &kIcon_double, kBlue},
+    {F_GGATE, "length", &kIcon_length, kOrange},
 };
 
 // Step editor: knobs, a display strip of the page, then big keys.
@@ -224,6 +242,7 @@ struct PatternCopy {  // a whole pattern: steps and automation
   PatternData steps;
   PatternAuto autos;
   PatternChords chords;
+  PatternGrooves grooves;
 };
 PatternCopy s_clip;
 bool s_hasClip = false;
@@ -242,6 +261,7 @@ bool s_armedSave = false;
 int s_armedAct = -1;     // which song key is waiting for "sure?"
 char s_status[32] = "";
 int s_stepIdx = 0;  // step open in the step editor
+int s_group = 0;    // rhythm library group on screen
 int s_eucHits = 4, s_eucRot = 0;
 // Undo history, oldest first. Entries below s_histPos hold the pattern as it
 // was before an edit; going back swaps the entry with the pattern, so entries
@@ -334,6 +354,8 @@ float easeBack(float t) {  // runs slightly past the end and settles
   return 1.f + 2.4f * u * u * u + 1.4f * u * u;
 }
 TrackSeq &part() { return P->patterns[s_pat].tracks[s_sel]; }
+Groove &arp() { return P->grooves[s_pat].t[s_sel]; }
+bool arpOn() { return groove::active(arp(), cfg().type); }
 uint8_t *autoLane(int lane) { return P->autos[s_pat].v[s_sel][lane]; }
 int editLane() { return max(0, s_lane - 1); }  // the automation lane being edited
 RGB trackColor() { return s_trackColors[s_sel]; }
@@ -389,6 +411,7 @@ View pageBehind(View v) {
   if (v == V_VALUE) v = s_valReturn;
   if (v == V_STEP || v == V_TRACKS || v == V_INFO || v == V_NAME || v == V_BLE) v = s_returnView;
   if (v == V_AUTO) v = V_VEL;
+  if (v == V_RHYTHM) v = V_ARP;
   return v;
 }
 
@@ -403,7 +426,8 @@ int menuFor(View v) {
     case V_AUTO: return M_AUTO;
     case V_TRACK: return M_TRACK;
     case V_TOOLS: return M_TOOLS;
-    case V_KEY: return M_KEY;
+    case V_KEY: return M_TRACK;
+    case V_ARP: case V_RHYTHM: return M_ARP;
     case V_TRACKS: case V_NAME: return M_TRACKS;
     case V_SONG: return M_SONG;
     case V_FILES: return M_FILES;
@@ -432,11 +456,13 @@ void grab(PatternCopy &to, int pattern) {
   memcpy(&to.steps, &P->patterns[pattern], sizeof(PatternData));
   memcpy(&to.autos, &P->autos[pattern], sizeof(PatternAuto));
   memcpy(&to.chords, &P->chords[pattern], sizeof(PatternChords));
+  memcpy(&to.grooves, &P->grooves[pattern], sizeof(PatternGrooves));
 }
 void put(const PatternCopy &from, int pattern) {
   memcpy(&P->patterns[pattern], &from.steps, sizeof(PatternData));
   memcpy(&P->autos[pattern], &from.autos, sizeof(PatternAuto));
   memcpy(&P->chords[pattern], &from.chords, sizeof(PatternChords));
+  memcpy(&P->grooves[pattern], &from.grooves, sizeof(PatternGrooves));
 }
 
 void snapshot() {
@@ -473,7 +499,7 @@ bool rebuildsSteps(Field f) {
 }
 
 // Values that belong to the pattern, so undo covers them.
-bool editsPattern(Field f) { return f == F_LEN || f == F_RATE || (f >= F_SNOTE && f <= F_SREP); }
+bool editsPattern(Field f) { return f == F_LEN || f == F_RATE || (f >= F_SNOTE && f <= F_SREP) || (f >= F_GRATE && f <= F_GGATE); }
 
 int getValue(Field f) {
   const TrackConfig &t = cfg();
@@ -494,6 +520,9 @@ int getValue(Field f) {
     case F_EHITS: return s_eucHits;
     case F_EROT: return s_eucRot;
     case F_CC: return laneCc(*P, s_sel, editLane());
+    case F_GRATE: return groove::rateIndex(arp());
+    case F_GOCT: return groove::octaves(arp());
+    case F_GGATE: return groove::gateIndex(arp());
     default: return 0;
   }
 }
@@ -545,6 +574,9 @@ void setValue(Field f, int v) {
       b = uint8_t((b & 0x80) | constrain(v, 1, 119));
       break;
     }
+    case F_GRATE: groove::setRateIndex(arp(), v); break;
+    case F_GOCT: arp().octaves = uint8_t(constrain(v, 1, 4) - 1); break;
+    case F_GGATE: arp().gate = uint8_t(constrain(v, 1, groove::kGateSteps)); break;
     default: return;
   }
   if (getValue(f) == old) return;
@@ -580,6 +612,7 @@ int bigStep(Field f) {
     case F_SWING: return 5;
     case F_SGATE: return 6;
     case F_EHITS: case F_EROT: return 4;
+    case F_GGATE: return 5;
     default: return 0;
   }
 }
@@ -590,7 +623,7 @@ int dragScale(Field f) {
     case F_BPM: return 4;
     case F_NOTE: case F_PGM: case F_LEN: return 5;
     case F_SWING: return 6;
-    case F_RATE: return 24;
+    case F_RATE: case F_GRATE: case F_GOCT: return 24;
     case F_SNOTE: return 8;
     case F_SVEL: return 3;
     case F_SGATE: return 3;
@@ -649,6 +682,7 @@ void drawTopBar() {
   gfx::text(kChip.x + 24, kChip.y + 23, t.name, fg, kFontMid);
   snprintf(buf, sizeof(buf), "pattern %d  ch %d", s_pat + 1, t.channel);
   gfx::text(kChip.x + 10, kChip.y + 41, buf, chipActive ? gfx::kInk : gfx::kGrey, kFontSmall);
+  if (arpOn()) gfx::text(kChip.x + kChip.w - 22, kChip.y + 13, "arp", chipActive ? gfx::kInk : kHi, kFontTiny);  // why it plays more than its steps
 
   const int here = menuFor(s_view);
   gfx::glass(kMenu.x, kMenu.y, kMenu.w, kMenu.h, 14, 40);
@@ -1253,6 +1287,7 @@ void drawFiles() {
 KnobDef valueDef(Field f) {
   for (const KnobDef &k : kTrackKnobs) if (k.field == f) return k;
   for (const KnobDef &k : kStepKnobs) if (k.field == f) return k;
+  for (const KnobDef &k : kArpKnobs) if (k.field == f) return k;
   if (f == F_EHITS) return {f, "hits", &kIcon_euclid, kGreen};
   if (f == F_EROT) return {f, "rotate", &kIcon_euclid, kBlue};
   if (f == F_CC) return {f, "control number", &kIcon_channel, kBlue};
@@ -1274,8 +1309,114 @@ void valueRange(Field f, int &lo, int &hi) {
     case F_EHITS: hi = part().length; break;
     case F_EROT: hi = max(1, part().length - 1); break;
     case F_CC: lo = 1, hi = 119; break;
+    case F_GRATE: hi = groove::kRates - 1; break;
+    case F_GOCT: lo = 1, hi = 4; break;
+    case F_GGATE: lo = 1, hi = groove::kGateSteps; break;
     default: break;
   }
+}
+
+// A rhythm as one bar per slot: taller and brighter for accents, joined up
+// where a hit is held, and rising with the note in riffs.
+void drawRhythm(uint8_t id, int x, int y, int w, int h, RGB c, RGB dim, int pos) {
+  Groove g{};
+  g.rhythm = id;
+  const int n = groove::slotCount(g), cell = w / n;
+  x += (w - n * cell) / 2;
+  bool riff = false;
+  for (int k = 0; k < n; ++k) riff |= groove::slotAt(g, k).kind == groove::Slot::One;
+  for (int k = 0; k < n; ++k) {
+    const groove::Slot s = groove::slotAt(g, k);
+    const int sx = x + k * cell, gap = cell > 10 ? 4 : 2;
+    if (s.kind == groove::Slot::Rest) {
+      if (groove::slotAt(g, k, true).kind == groove::Slot::Rest) gfx::fill(sx, y + h - 3, cell - gap, 2, 1, dim, k == pos ? 255 : 90);
+      continue;
+    }
+    const int bw = (s.ties + 1) * cell - gap;
+    if (riff && s.kind == groove::Slot::One) {
+      const int bh = max(4, h / 6), by = y + (h - bh) * (7 - s.index) / 7;
+      gfx::fill(sx, by, bw, bh, 2, c, s.accent ? 255 : 170);
+    } else {
+      const int bh = s.accent > 0 ? h : (s.accent < 0 ? h * 2 / 5 : h * 7 / 10);
+      gfx::fill(sx, y + h - bh, bw, bh, 2, c, s.accent > 0 ? 255 : 170);
+    }
+  }
+  if (pos >= 0 && pos < n) gfx::fill(x + pos * cell, y + h + 3, cell - (cell > 10 ? 4 : 2), 3, 1, kHi);
+}
+
+int8_t arpPos() { return seq::currentPattern() == s_pat ? seq::grooveSlot(s_sel) : -1; }
+
+void drawArp() {
+  const Groove &g = arp();
+  char buf[40];
+  if (cfg().type == TrackType::Drum) {
+    gfx::textCentered(240, 160, "arps and rhythms play lead and chord tracks", gfx::kWhite, kFontMid, 8);
+    gfx::textCentered(240, 186, "this one is a drum track", gfx::kGrey, kFontMid, 8);
+    return;
+  }
+  const groove::Rhythm *r = groove::rhythm(g.rhythm);
+  for (int d = 0; d < 2; ++d) {
+    const Rect &k = d ? kArpNext : kArpPrev;
+    gfx::glass(k.x, k.y, k.w, k.h, 14);
+    gfx::iconCentered(d ? kIcon_right : kIcon_left, k.cx(), k.cy(), gfx::kWhite);
+  }
+  gfx::glass(kArpBox.x, kArpBox.y, kArpBox.w, kArpBox.h, 14, 34);
+  if (r) {
+    gfx::text(kArpBox.x + 12, kArpBox.y + 20, r->name, gfx::kWhite, kFontMid);
+    const char *group = groove::groupName((g.rhythm - 1) / 16);
+    gfx::text(kArpBox.x + kArpBox.w - 12 - int(strlen(group)) * 6, kArpBox.y + 19, group, gfx::kGrey, kFontSmall);
+    drawRhythm(g.rhythm, kArpBox.x + 12, kArpBox.y + 27, 320, 24, trackColor(), gfx::kGrey, arpPos());
+  } else {
+    gfx::textCentered(kArpBox.cx(), kArpBox.y + 28, "no rhythm", gfx::kWhite, kFontMid, 8);
+    gfx::textCentered(kArpBox.cx(), kArpBox.y + 46, arpOn() ? "a steady run at this speed" : "tap to choose one",
+                      gfx::kGrey, kFontSmall, 6);
+  }
+  // A riff names its own notes, so the order has nothing to decide.
+  const bool riff = r && !strpbrk(r->slots, "xXo");
+  for (int i = 0; i < groove::kOrders; ++i) {
+    const Rect q = orderRect(i);
+    const bool on = i == g.order % groove::kOrders && !riff;
+    if (on) gfx::fill(q.x, q.y, q.w, q.h, 12, kHi, 235);
+    else gfx::glass(q.x, q.y, q.w, q.h, 12, riff ? 10 : 22);
+    gfx::textCentered(q.cx(), q.cy() + 5, i == groove::Chord && cfg().type == TrackType::Lead ? "note" : groove::orderName(i),
+                      on ? gfx::kInk : (riff ? gfx::kGrey : gfx::kWhite), kFontMid, 8);
+  }
+  drawDial(arpKnobCx(0), kArpKnobCy, kArpKnobR, kArpKnobs[0], groove::rateIndex(g), 0, groove::kRates - 1,
+           groove::rateName(groove::rateIndex(g)), false);
+  snprintf(buf, sizeof(buf), "%d", groove::octaves(g));
+  drawDial(arpKnobCx(1), kArpKnobCy, kArpKnobR, kArpKnobs[1], groove::octaves(g), 1, 4, buf, false);
+  snprintf(buf, sizeof(buf), "%d%%", groove::gateIndex(g) * 5);
+  drawDial(arpKnobCx(2), kArpKnobCy, kArpKnobR, kArpKnobs[2], groove::gateIndex(g), 1, groove::kGateSteps, buf, false);
+  const bool hold = !(g.flags & kGrooveNoHold), again = g.flags & kGrooveRestart;
+  drawBigKey(arpKeyRect(0), kIcon_loop, "hold", hold, kHi);
+  drawBigKey(arpKeyRect(1), kIcon_restart, "restart", again, kHi);
+}
+
+void drawLibrary() {
+  for (int i = 0; i < groove::kGroups; ++i) {
+    const Rect r = groupRect(i);
+    const bool on = i == s_group;
+    if (on) gfx::fill(r.x, r.y, r.w, r.h, 12, gfx::kWhite, 235);
+    else gfx::glass(r.x, r.y, r.w, r.h, 12);
+    gfx::textCentered(r.cx(), r.cy() + 5, groove::groupName(i), on ? gfx::kInk : gfx::kWhite, kFontSmall, 6);
+  }
+  for (int i = 0; i < groove::kPerGroup; ++i) {
+    const Rect r = rhythmRect(i);
+    const uint8_t id = groove::rhythmId(s_group, i);
+    const bool on = arp().rhythm == id;
+    if (on) gfx::fill(r.x, r.y, r.w, r.h, 12, kHi, 235);
+    else gfx::glass(r.x, r.y, r.w, r.h, 12);
+    gfx::textCentered(r.cx(), r.y + 17, groove::rhythm(id)->name, on ? gfx::kInk : gfx::kWhite, kFontSmall, 6);
+    drawRhythm(id, r.x + 7, r.y + 24, 97, 16, on ? gfx::kInk : trackColor(), on ? gfx::kInk : gfx::kGrey, -1);
+  }
+  const bool none = !arp().rhythm;
+  if (none) gfx::fill(kRhythmOff.x, kRhythmOff.y, kRhythmOff.w, kRhythmOff.h, 12, kHi, 235);
+  else gfx::glass(kRhythmOff.x, kRhythmOff.y, kRhythmOff.w, kRhythmOff.h, 12);
+  gfx::textCentered(kRhythmOff.cx(), kRhythmOff.cy() + 5, "none", none ? gfx::kInk : gfx::kWhite, kFontMid, 8);
+  gfx::textCentered(240, kRhythmOff.cy() + 5, seq::playing() ? "changes as you tap" : "press play to hear them", gfx::kGrey,
+                    kFontSmall, 6);
+  gfx::fill(kRhythmDone.x, kRhythmDone.y, kRhythmDone.w, kRhythmDone.h, 12, gfx::kWhite, 235);
+  gfx::textCentered(kRhythmDone.cx(), kRhythmDone.cy() + 5, "done", gfx::kInk, kFontMid, 8);
 }
 
 void drawAutoSetup() {
@@ -1314,6 +1455,8 @@ void drawValue() {
     case F_SGATE: snprintf(buf, sizeof(buf), "%d%%", v * 100 / kTicksPer16th); break;
     case F_SCHANCE: snprintf(buf, sizeof(buf), "%d%%", chancePercent(7 - v)); break;
     case F_SREP: snprintf(buf, sizeof(buf), "%dx", v); break;
+    case F_GRATE: snprintf(buf, sizeof(buf), "%s", groove::rateName(v)); break;
+    case F_GGATE: snprintf(buf, sizeof(buf), "%d%%", v * 5); break;
     default: plain = true; snprintf(buf, sizeof(buf), "%d", v); break;
   }
   const bool dragging = s_press.active && s_press.target == T_FIELD && s_press.dragged;
@@ -1534,6 +1677,8 @@ void render() {
       case V_TRACKS: drawTracks(); break;
       case V_NAME: drawName(); break;
       case V_BLE: drawBle(); break;
+      case V_ARP: drawArp(); break;
+      case V_RHYTHM: drawLibrary(); break;
       case V_VALUE: drawValue(); break;
       case V_AUTO: drawAutoSetup(); break;
       default: break;
@@ -1813,7 +1958,7 @@ void menuChoose(int i) {
     case M_AUTO: s_lane = max(1, s_lane); openView(V_VEL); break;
     case M_TRACK: openView(V_TRACK); break;
     case M_TOOLS: openTools(); break;
-    case M_KEY: openView(V_KEY); break;
+    case M_ARP: openView(V_ARP); break;
     case M_TRACKS: s_returnView = back; openView(V_TRACKS); break;
     case M_SONG: openView(V_SONG); break;
     case M_FILES: openView(V_FILES); break;
@@ -2063,6 +2208,64 @@ void toolsPress(const touch::Point &p) {
       case TK_UNDO: pressUndo(); break;
       case TK_DONE: openView(V_TRACK); break;
     }
+  }
+}
+
+void arpPress(const touch::Point &p) {
+  if (cfg().type == TrackType::Drum) return;
+  Groove &g = arp();
+  if (kArpPrev.hit(p.x, p.y, 3) || kArpNext.hit(p.x, p.y, 3)) {
+    keep();
+    groove::pickRhythm(g, groove::stepRhythm(g.rhythm, p.x < 240 ? -1 : 1));
+    changed();
+  } else if (kArpBox.hit(p.x, p.y, 3)) {
+    if (g.rhythm) s_group = (g.rhythm - 1) / 16;
+    openView(V_RHYTHM);
+  } else if (p.y >= kArpKnobTop - 2 && p.x < 256) {
+    startField(kArpKnobs[constrain((p.x - 2) / 84, 0, 2)].field);
+  } else if (arpKeyRect(0).hit(p.x, p.y, 3) || arpKeyRect(1).hit(p.x, p.y, 3)) {
+    const bool hold = p.x < 369;
+    keep();
+    g.flags ^= hold ? kGrooveNoHold : kGrooveRestart;
+    if (hold) toast(g.flags & kGrooveNoHold ? "plays for each step's length" : "holds until the next step");
+    else toast(g.flags & kGrooveRestart ? "each step restarts it" : "rhythm runs with the bar");
+    changed();
+  } else {
+    for (int i = 0; i < groove::kOrders; ++i) {
+      if (!orderRect(i).hit(p.x, p.y, 2)) continue;
+      const groove::Rhythm *r = groove::rhythm(g.rhythm);
+      if (r && !strpbrk(r->slots, "xXo")) {
+        toast("this riff sets its own order");
+        return;
+      }
+      keep();
+      g.order = uint8_t(i);
+      changed();
+      return;
+    }
+  }
+}
+
+void libraryPress(const touch::Point &p) {
+  for (int i = 0; i < groove::kGroups; ++i) {
+    if (!groupRect(i).hit(p.x, p.y, 2)) continue;
+    s_group = i;
+    s_dirty = true;
+    return;
+  }
+  for (int i = 0; i < groove::kPerGroup; ++i) {
+    if (!rhythmRect(i).hit(p.x, p.y, 2)) continue;
+    keep();
+    groove::pickRhythm(arp(), groove::rhythmId(s_group, i));
+    changed();
+    return;
+  }
+  if (kRhythmOff.hit(p.x, p.y, 3)) {
+    keep();
+    arp().rhythm = 0;
+    changed();
+  } else if (kRhythmDone.hit(p.x, p.y, 3)) {
+    openView(V_ARP);
   }
 }
 
@@ -2379,6 +2582,7 @@ void beginPress(const touch::Point &p) {
               snapshot();
               for (Step &s : part().steps) setStepOn(s, false);
               memset(P->autos[s_pat].v[s_sel], 0, sizeof(P->autos[s_pat].v[s_sel]));
+              arp() = Groove{};
               toast("track cleared");
               s_armedAt = 0;
               changed();
@@ -2425,6 +2629,12 @@ void beginPress(const touch::Point &p) {
       break;
     case V_BLE:
       blePress(p);
+      break;
+    case V_ARP:
+      arpPress(p);
+      break;
+    case V_RHYTHM:
+      libraryPress(p);
       break;
     case V_FILES:
       for (int i = 0; i < sdcard::kSlots; ++i) {
@@ -2713,7 +2923,7 @@ void show(uint8_t view, uint8_t track) {
   }
   selectTrack(track);
   if (view == V_VALUE) openValue(F_BPM);
-  else if (view <= V_TOOLS || view == V_AUTO || view == V_NAME || view == V_BLE) openView(View(view));
+  else if (view <= V_TOOLS || view == V_AUTO || view == V_NAME || (view >= V_BLE && view <= V_RHYTHM)) openView(View(view));
   else if (view == V_MENU) {
     s_menuFrom = V_PADS;
     openView(V_MENU);
@@ -2768,7 +2978,7 @@ void update() {
     s_lastStepCounter = sc;
     // Only views that show the playhead need redrawing on every step.
     const bool showsSteps = usesPages(s_view) || s_view == V_SONG || s_view == V_STEP || s_view == V_TOOLS ||
-                            s_view == V_TRACKS;
+                            s_view == V_TRACKS || s_view == V_ARP;
     static bool wasPlaying = false;
     if (showsSteps || seq::playing() != wasPlaying) s_dirty = true;
     wasPlaying = seq::playing();

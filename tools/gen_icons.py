@@ -63,6 +63,8 @@ ICONS = [
     ("auto", "graph-new-linear", 22),
     ("key", "music-note-slider-2-linear", 22),
     ("setup", "settings-linear", 22),
+    ("arp", "soundwave-linear", 22),
+    ("restart", "restart-linear", 22),
 ]
 
 

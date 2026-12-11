@@ -24,6 +24,8 @@ void clockDebug(char *out, int len);
 
 // Current step of a track in the playing pattern, or -1 when stopped.
 int8_t position(int track);
+// Slot its rhythm last reached, or -1 when it isn't holding any notes.
+int8_t grooveSlot(int track);
 int currentPattern();
 int queuedPattern();  // -1 if none
 int chainPosition();

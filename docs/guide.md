@@ -30,6 +30,36 @@ On a **chord** track, each step holds up to four notes. Set the type with the fi
 
 ![Key and scale](images/key.png)
 
+The key itself is also set from the track page.
+
+## Arp and rhythms
+
+![Arp](images/arp.png)
+
+Menu > **arp**, for lead and chord tracks. Your steps say which chord is held; this page says how it is played. The small **arp** beside the track name shows that it's on.
+
+Put one chord on step 1, press play, then try things: every change is heard at once.
+
+- **The box at the top** is the rhythm. Tap it for the library, or use the keys either side to go through one by one.
+- **The eight keys** are the order of the notes:
+  - **chord** (or **note** on a lead track): everything together
+  - **up**, **down**, **up down**
+  - **played:** the order you put the notes in
+  - **pedal:** back to the lowest note every other time
+  - **in out:** lowest, highest, and on towards the middle
+  - **random**
+- **speed**, **octaves** (how far it climbs) and **length** (of each note)
+- **hold:** lit, a chord plays until the next one. Unlit, it plays for the step's own length.
+- **restart:** lit, every chord starts the rhythm from its beginning. Unlit, the rhythm runs with the bar.
+
+To turn it off, choose **chord** and the rhythm **none**.
+
+![Rhythm library](images/rhythms.png)
+
+There are 96 rhythms in eight groups. Taller bars are louder, and joined bars are held. In **riffs** and **bass**, the height is the note instead: each hit names its chord note, so the order keys have nothing to do. On a single note, riffs use the note and its fifth.
+
+Arp settings belong to the track in this pattern, so a verse and a chorus can differ. Copy and undo include them. Repeats on a step don't apply while the arp is on.
+
 ## Velocity and automation
 
 ![Automation](images/automation.png)
@@ -96,7 +126,7 @@ The files page keeps 16 separate projects on the card.
 - **send clock:** MIDI clock and start/stop to whatever is listening
 - **theme:** glass, flat or studio
 - **motion:** turns animations off
-- **update:** puts the board in update mode, if an upload can't do it by itself
+- **update:** puts the board in update mode, ready for [the website's installer](https://justynroberts.github.io/glasshopper/#install) or an upload
 
 | Glass | Flat | Studio |
 |---|---|---|

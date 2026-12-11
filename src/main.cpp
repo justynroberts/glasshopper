@@ -66,21 +66,23 @@ void setup() {
 static uint32_t s_uiMax = 0, s_saveMax = 0;  // longest stalls of the main loop since the last report, ms
 
 void loop() {
+  // Before the UI: a lift waiting here through a slow save would look like a hold.
+  InjectedTouch it;
+  while (s_out.takeTouch(it)) touch::inject(it.x, it.y, it.down, it.t);
   const uint32_t t0 = millis();
   ui::update();  // MIDI input is polled by the sequencer task
   const uint32_t t1 = millis();
   uint8_t mode, track;
   uint8_t percent;
   if (s_out.takeFreeze(percent)) ui::freeze(percent > 100 ? -1 : percent);
-  InjectedTouch it;
-  while (s_out.takeTouch(it)) touch::inject(it.x, it.y, it.down, it.t);
   if (s_out.takeUiCommand(mode, track)) {
     ui::show(mode, track);
   }
 #ifndef MIDI_NULL
   if (s_out.takeDebugRequest()) {
     static char text[900];
-    int n = snprintf(text, sizeof(text), "cin");
+    // Why it last started: 1 power, 3 restart, 4 crash, 5-7 watchdogs, 9 brown-out.
+    int n = snprintf(text, sizeof(text), "reset %d up %lu s | cin", int(esp_reset_reason()), (unsigned long)(millis() / 1000));
     for (int i = 0; i < 16; ++i) n += snprintf(text + n, sizeof(text) - n, " %lu", (unsigned long)s_out.cinCount[i]);
     n += snprintf(text + n, sizeof(text) - n, " | rt");
     for (int i = 0; i < 8; ++i) n += snprintf(text + n, sizeof(text) - n, " %lu", (unsigned long)s_out.realtimeCount[i]);

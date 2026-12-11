@@ -8,6 +8,7 @@
 
 #include "ble_midi_codec.h"
 #include "codec.h"
+#include "groove.h"
 #include "pattern.h"
 
 static Project p;
@@ -62,6 +63,8 @@ void test_old_saves_keep_their_layout() {
   TEST_ASSERT_EQUAL(offsetof(Project, keyRoot) + 32, offsetof(Project, autoCc));
   TEST_ASSERT_EQUAL(offsetof(Project, autoCc) + 32, offsetof(Project, autos));
   TEST_ASSERT_EQUAL(offsetof(Project, autos) + 32768, offsetof(Project, chords));
+  TEST_ASSERT_EQUAL(offsetof(Project, chords) + 12 * 4096, offsetof(Project, grooves));
+  TEST_ASSERT_EQUAL(16 * 16 * 8, sizeof(PatternGrooves) * kPatterns);
   TEST_ASSERT_LESS_OR_EQUAL(offsetof(Project, keyRoot), kProjectMinSize - 0);
 }
 
@@ -181,6 +184,136 @@ void test_ble_midi_packets() {
   }
 }
 
+void test_rhythm_library() {
+  int n = 0;
+  for (int gr = 0; gr < groove::kGroups; ++gr) {
+    for (int i = 0; i < groove::kPerGroup; ++i, ++n) {
+      const groove::Rhythm *r = groove::rhythm(groove::rhythmId(gr, i));
+      TEST_ASSERT_NOT_NULL(r);
+      const size_t len = strlen(r->slots);
+      TEST_ASSERT_TRUE_MESSAGE(len == 16 || len == 8 || len == 12, r->name);
+      TEST_ASSERT_EQUAL_MESSAGE(len, strspn(r->slots, "xXo-.12345678abcdefgh+*"), r->name);
+      TEST_ASSERT_LESS_OR_EQUAL_MESSAGE(13, strlen(r->name), r->name);  // fits its key
+      TEST_ASSERT_NULL_MESSAGE(strstr(r->slots, ".-"), r->name);  // a hold needs a hit
+      TEST_ASSERT_TRUE_MESSAGE(r->slots[0] != '-', r->name);
+      for (int g2 = 0; g2 <= gr; ++g2) {  // no two the same
+        for (int j = 0; j < (g2 == gr ? i : groove::kPerGroup); ++j) {
+          TEST_ASSERT_TRUE_MESSAGE(strcmp(r->slots, groove::rhythm(groove::rhythmId(g2, j))->slots), r->name);
+        }
+      }
+    }
+  }
+  TEST_ASSERT_EQUAL(96, n);
+  for (int id : {0, 13, 16, 125, 200, 255}) TEST_ASSERT_NULL(groove::rhythm(uint8_t(id)));
+  uint8_t id = 0;  // once round the library and back to none
+  for (int k = 0; k < 97; ++k) id = groove::stepRhythm(id, 1);
+  TEST_ASSERT_EQUAL(0, id);
+  TEST_ASSERT_EQUAL(groove::rhythmId(7, 11), groove::stepRhythm(0, -1));
+}
+
+static void expectOrder(uint8_t order, int oct, std::initializer_list<int> want) {
+  const uint8_t chord[3] = {67, 60, 64};
+  Groove g{};
+  g.order = order;
+  g.octaves = uint8_t(oct - 1);
+  uint32_t hit = 0;
+  for (int w : want) {
+    uint8_t out[kVoices];
+    TEST_ASSERT_EQUAL(1, groove::pick(g, groove::slotAt(g, hit), chord, 3, hit, 0, 0, 0, 0, out));
+    TEST_ASSERT_EQUAL_MESSAGE(w, out[0], groove::orderName(order));
+    ++hit;
+  }
+}
+
+void test_arp_orders() {
+  expectOrder(groove::Up, 1, {60, 64, 67, 60});
+  expectOrder(groove::Up, 2, {60, 64, 67, 72, 76, 79, 60});
+  expectOrder(groove::Down, 1, {67, 64, 60, 67});
+  expectOrder(groove::UpDown, 1, {60, 64, 67, 64, 60, 64});
+  expectOrder(groove::Played, 1, {67, 60, 64, 67});
+  expectOrder(groove::Pedal, 1, {60, 64, 60, 67, 60, 64});
+  expectOrder(groove::InOut, 2, {60, 79, 64, 76, 67, 72, 60});
+  const uint8_t one[1] = {60};
+  uint8_t out[kVoices];
+  for (uint8_t o = 1; o < groove::kOrders; ++o) {  // a single note never breaks an order
+    for (int oct = 0; oct < 4; ++oct) {
+      for (uint32_t hit = 0; hit < 40; ++hit) {
+        Groove g{};
+        g.order = o;
+        g.octaves = uint8_t(oct);
+        TEST_ASSERT_EQUAL(1, groove::pick(g, groove::slotAt(g, hit), one, 1, hit, 0, hit * 7919, 0, 0, out));
+        TEST_ASSERT_EQUAL(0, (out[0] - 60) % 12);
+        TEST_ASSERT_LESS_OR_EQUAL(60 + 12 * oct, out[0]);
+      }
+    }
+  }
+  const uint8_t high[2] = {120, 127};  // past the top of MIDI: folded down, never wrapped
+  Groove g{};
+  g.order = groove::Up;
+  g.octaves = 3;
+  for (uint32_t hit = 0; hit < 8; ++hit) {
+    groove::pick(g, groove::slotAt(g, hit), high, 2, hit, 0, 0, 0, 0, out);
+    TEST_ASSERT_TRUE(out[0] >= 108 && out[0] <= 127);
+  }
+}
+
+void test_riffs_and_holds() {
+  const uint8_t chord[3] = {60, 64, 67}, b[1] = {71};
+  uint8_t out[kVoices];
+  Groove g{};
+  TEST_ASSERT_FALSE(groove::active(g, TrackType::Chord));
+  groove::pickRhythm(g, groove::rhythmId(6, 0));  // climb: 1 2 3 4
+  TEST_ASSERT_TRUE(groove::active(g, TrackType::Lead));
+  TEST_ASSERT_FALSE(groove::active(g, TrackType::Drum));
+  const int want[4] = {60, 64, 67, 72};
+  for (int k = 0; k < 4; ++k) {
+    TEST_ASSERT_EQUAL(1, groove::pick(g, groove::slotAt(g, k), chord, 3, k, 0, 0, 0, 0, out));
+    TEST_ASSERT_EQUAL(want[k], out[0]);
+  }
+  groove::pick(g, groove::slotAt(g, 1), b, 1, 0, 0, 0, 0, 0, out);
+  TEST_ASSERT_EQUAL(78, out[0]);  // a single note's second is its fifth
+  groove::pick(g, groove::slotAt(g, 1), b, 1, 0, 0, 0, 0, 1, out);
+  TEST_ASSERT_EQUAL(77, out[0]);  // kept in C major
+  g.octaves = 1;
+  groove::pick(g, groove::slotAt(g, 0), chord, 3, 0, 1, 0, 0, 0, out);
+  TEST_ASSERT_EQUAL(72, out[0]);  // the second time round is an octave up
+
+  groove::pickRhythm(g, groove::rhythmId(0, 0));  // whole: one hit held 15 more slots
+  TEST_ASSERT_EQUAL(15, groove::slotAt(g, 0).ties);
+  TEST_ASSERT_EQUAL(groove::Slot::Rest, groove::slotAt(g, 8).kind);
+  TEST_ASSERT_EQUAL(groove::Slot::Next, groove::slotAt(g, 8, true).kind);  // a new chord takes over half way
+  TEST_ASSERT_EQUAL(7, groove::slotAt(g, 8, true).ties);
+  groove::pickRhythm(g, groove::rhythmId(4, 11));  // a triplet rhythm brings its speed, and gives it back
+  TEST_ASSERT_EQUAL(32, groove::slotTicks(g));
+  groove::pickRhythm(g, groove::rhythmId(4, 0));
+  TEST_ASSERT_EQUAL(24, groove::slotTicks(g));
+  TEST_ASSERT_EQUAL(125, groove::velocity(100, 1));
+  TEST_ASSERT_EQUAL(127, groove::velocity(127, 1));
+  TEST_ASSERT_EQUAL(1, groove::velocity(1, -1));
+}
+
+void test_groove_swing() {
+  Groove g{};
+  for (int r = 0; r < groove::kRates; ++r) {
+    groove::setRateIndex(g, r);
+    for (uint32_t step : {12u, 24u, 48u, 96u}) {
+      for (uint32_t swing = 0; swing <= step / 2; ++swing) {
+        uint32_t last = 0;
+        for (uint32_t k = 0; k < 64; ++k) {
+          const uint32_t at = groove::slotStart(g, k, step, swing), flat = k * groove::slotTicks(g);
+          TEST_ASSERT_TRUE(k == 0 || at > last);  // in order, none on top of another
+          TEST_ASSERT_TRUE(at >= flat);
+          TEST_ASSERT_LESS_OR_EQUAL(4, at / groove::slotTicks(g) - k);  // what advancePlayer() looks back
+          last = at;
+        }
+      }
+    }
+  }
+  groove::setRateIndex(g, 3);
+  TEST_ASSERT_EQUAL(24 + 12, groove::slotStart(g, 1, 24, 12));  // the same as a swung step
+  TEST_ASSERT_EQUAL(48, groove::slotStart(g, 2, 24, 12));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_codec_round_trips);
@@ -192,6 +325,10 @@ int main() {
   RUN_TEST(test_automation_values);
   RUN_TEST(test_patterns);
   RUN_TEST(test_scales);
+  RUN_TEST(test_rhythm_library);
+  RUN_TEST(test_arp_orders);
+  RUN_TEST(test_riffs_and_holds);
+  RUN_TEST(test_groove_swing);
   RUN_TEST(test_ble_midi_packets);
   return UNITY_END();
 }
