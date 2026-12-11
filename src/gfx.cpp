@@ -229,13 +229,19 @@ void beginFrame() { memcpy(s_fb, s_bg, W * H * 2); }
 
 // Frosted glass: the pixel underneath is replaced by the blurred backdrop,
 // lightened, with a bright top edge and a faint border.
+// The solid themes cap corner radii, but a full circle stays a circle.
+static int capRadius(int w, int h, int radius) {
+  if (s_theme == 0 || (w == h && radius * 2 >= w)) return radius;
+  return min(radius, int(kSolid[s_theme].radius));
+}
+
 void glass(int x, int y, int w, int h, int radius, uint8_t fillA, uint8_t borderA, uint8_t highlightA) {
   const uint16_t white = to565(kWhite);
   if (s_theme != 0) {  // solid panel, 1px outline, small corners
     const Solid &st = kSolid[s_theme];
     const uint16_t panel = blend(to565(st.bg), white, s_theme == 2 ? fillA * 2 / 3 + 10 : fillA * 3 / 4);
     const uint16_t edge = s_theme == 2 ? to565(st.edge) : blend(to565(st.bg), white, borderA);
-    spans(x, y, w, h, radius < st.radius ? radius : st.radius, [&](int ix, int iy, uint32_t cov, bool top, bool bottom, bool side) {
+    spans(x, y, w, h, capRadius(w, h, radius), [&](int ix, int iy, uint32_t cov, bool top, bool bottom, bool side) {
       if (ix < 0 || iy < 0 || ix >= W || iy >= H) return;
       uint16_t *p = px(ix, iy);
       *p = blend(*p, (top || bottom || side) ? edge : panel, cov);
@@ -259,7 +265,7 @@ void glass(int x, int y, int w, int h, int radius, uint8_t fillA, uint8_t border
 
 void fill(int x, int y, int w, int h, int radius, RGB c, uint8_t alpha) {
   const uint16_t col = to565(c);
-  if (s_theme != 0 && radius > kSolid[s_theme].radius) radius = kSolid[s_theme].radius;
+  radius = capRadius(w, h, radius);
   spans(x, y, w, h, radius, [&](int ix, int iy, uint32_t cov, bool, bool, bool) {
     plot(ix, iy, col, (uint32_t(alpha) * cov) >> 8);
   }, [&](uint16_t *p, int, int n) { blendRun(p, n, col, alpha); });

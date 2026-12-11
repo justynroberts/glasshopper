@@ -22,3 +22,11 @@
 ## Value panel (0.9.1)
 
 One value fills the view below the top bar: the number in 42 px Logisoso numerals (note names and units in 16x32 Spleen) over a thin range bar, with 112 px keys either side. Tempo has "tap"; every other value has "reset", which goes back to what it was when the panel opened. "Done" is the only white key.
+
+## Menu wheel (0.11)
+
+The six tabs became one menu key showing the current page. It opens twelve 62 px circles on a 126 px ring, clock style, around a 120 px hub that names the item under the finger. Circles stay circles in every theme, though flat and studio cap other corners. The top bar is now four wide keys: play, tempo, track, menu.
+
+## Automation lanes (0.10)
+
+The velocity page has lane keys above its sliders: velocity, two automation lanes, setup. Points are solid bars in the track colour; the value in force between points is a faint white bar, so a sweep can be read at a glance.

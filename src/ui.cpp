@@ -17,7 +17,7 @@ using gfx::RGB;
 namespace ui {
 namespace {
 
-const char *kVersion = "0.10.0";
+const char *kVersion = "0.11.0";
 
 // ---- Colour ------------------------------------------------------------------
 // Every track has its own hue (OP-Z style); it tints the backdrop, lit pads
@@ -62,16 +62,30 @@ struct Rect {
   int cy() const { return y + h / 2; }
 };
 
-const Rect kPlay{4, 4, 48, 50};
-const Rect kTempo{56, 4, 78, 50};
-const Rect kChip{138, 4, 84, 50};
+const Rect kPlay{4, 4, 66, 50};
+const Rect kTempo{76, 4, 90, 50};
+const Rect kChip{172, 4, 146, 50};
+const Rect kMenu{324, 4, 152, 50};
 constexpr int kBodyY = 60;
 constexpr int kBodyH = 256;
 
-enum View : uint8_t { V_PADS, V_NOTES, V_VEL, V_TRACK, V_SONG, V_FILES, V_TRACKS, V_INFO, V_KEY, V_STEP, V_TOOLS, V_VALUE, V_AUTO };
-constexpr int kTabs = 6;
-const Icon *kTabIcons[kTabs] = {&kIcon_steps, &kIcon_notes, &kIcon_velocity, &kIcon_track, &kIcon_song, &kIcon_sd};
-Rect tabRect(int i) { return {int16_t(226 + i * 42), 4, 39, 50}; }
+enum View : uint8_t { V_PADS, V_NOTES, V_VEL, V_TRACK, V_SONG, V_FILES, V_TRACKS, V_INFO, V_KEY, V_STEP, V_TOOLS, V_VALUE, V_AUTO, V_MENU };
+
+// The wheel: twelve places, like a clock. It opens from the menu key; an item
+// answers anywhere in its slice, out to the edge of the screen.
+struct MenuItem {
+  const char *name;
+  const Icon *icon;
+};
+constexpr int kMenuItems = 12;
+enum MenuId : uint8_t { M_PADS, M_NOTES, M_VEL, M_AUTO, M_TRACK, M_TOOLS, M_KEY, M_TRACKS, M_SONG, M_FILES, M_SETUP, M_UNDO };
+const MenuItem kMenuTable[kMenuItems] = {
+    {"pads", &kIcon_steps},   {"notes", &kIcon_notes},   {"velocity", &kIcon_velocity}, {"automate", &kIcon_auto},
+    {"track", &kIcon_track},  {"tools", &kIcon_tools},   {"key", &kIcon_key},           {"tracks", &kIcon_tracks},
+    {"song", &kIcon_song},    {"files", &kIcon_sd},      {"setup", &kIcon_setup},       {"undo", &kIcon_undo},
+};
+constexpr int kWheelX = 240, kWheelY = 160, kWheelR = 126, kWheelItem = 62, kWheelHub = 60;
+constexpr int kMenuNone = -1, kMenuClose = -2;
 
 // Page keys (steps 1-16, 17-32, 33-48, 49-64) down the right of pads/notes/velocity.
 Rect pageRect(int i) { return {424, int16_t(kBodyY + i * 65), 52, 61}; }
@@ -222,12 +236,13 @@ uint32_t s_phase[4];    // microseconds: backdrop copy, top bar, all drawing, pu
 uint32_t s_drawMs = 0;  // how long the last redraw took (debug report)
 uint32_t s_taps[8];  // tap tempo
 int s_tapCount = 0;
+View s_menuFrom = V_PADS;  // the view the wheel opened over
 int s_lane = 0;  // velocity page: 0 velocity, 1.. automation lanes
 uint32_t s_evT = 0;  // when the touch being handled happened
 uint32_t s_toastAt = 0;
 constexpr uint32_t kToastMs = 1300, kHoldMs = 450;
 
-enum Target : uint8_t { T_NONE, T_FIELD, T_PADS, T_GRID, T_KEYS, T_VEL, T_TRACKCELL, T_CHAIN, T_NUDGE, T_OTHER };
+enum Target : uint8_t { T_NONE, T_FIELD, T_PADS, T_GRID, T_KEYS, T_VEL, T_TRACKCELL, T_CHAIN, T_NUDGE, T_MENU, T_OTHER };
 struct Press {
   bool active = false;
   Target target = T_NONE;
@@ -243,6 +258,7 @@ struct Press {
 } s_press;
 
 void applyTheme();
+void undo();
 void startField(Field f);
 TrackConfig &cfg() { return P->cfg[s_sel]; }
 TrackSeq &part() { return P->patterns[s_pat].tracks[s_sel]; }
@@ -296,6 +312,34 @@ void clampNoteTop() {
 
 // Playhead of a track, but only when the pattern on screen is the one playing.
 int8_t playPos(int track) { return seq::currentPattern() == s_pat ? seq::position(track) : -1; }
+// The page behind any panel, editor or overlay: where "back" should lead.
+View pageBehind(View v) {
+  if (v == V_VALUE) v = s_valReturn;
+  if (v == V_STEP || v == V_TRACKS || v == V_INFO) v = s_returnView;
+  if (v == V_AUTO) v = V_VEL;
+  return v;
+}
+
+// The wheel's entry for a view.
+int menuFor(View v) {
+  if (v == V_VALUE) v = s_valReturn;
+  if (v == V_STEP) v = s_returnView;
+  switch (v) {
+    case V_PADS: return M_PADS;
+    case V_NOTES: return M_NOTES;
+    case V_VEL: return s_lane ? M_AUTO : M_VEL;
+    case V_AUTO: return M_AUTO;
+    case V_TRACK: return M_TRACK;
+    case V_TOOLS: return M_TOOLS;
+    case V_KEY: return M_KEY;
+    case V_TRACKS: return M_TRACKS;
+    case V_SONG: return M_SONG;
+    case V_FILES: return M_FILES;
+    case V_INFO: return M_SETUP;
+    default: return kMenuNone;
+  }
+}
+
 bool usesPages(View v) { return v == V_PADS || v == V_NOTES || v == V_VEL; }
 
 void changed() {
@@ -469,14 +513,14 @@ void sendProgramNow() {
 void drawTopBar() {
   const bool playing = seq::playing();
   if (playing) gfx::circle(kPlay.cx(), kPlay.cy(), 25, gfx::kWhite);
-  else gfx::glass(kPlay.x, kPlay.y, kPlay.w, kPlay.h, 25);
+  else gfx::glass(kPlay.cx() - 25, kPlay.y, 50, kPlay.h, 25);
   gfx::iconCentered(playing ? kIcon_stop : kIcon_play, kPlay.cx() + (playing ? 0 : 1), kPlay.cy(),
                     playing ? gfx::kInk : gfx::kWhite);
 
   const bool tempoActive = s_view == V_VALUE && s_valField == F_BPM;
   if (tempoActive) gfx::fill(kTempo.x, kTempo.y, kTempo.w, kTempo.h, 14, kHi, 235);
   else gfx::glass(kTempo.x, kTempo.y, kTempo.w, kTempo.h, 14);
-  char buf[16];
+  char buf[24];
   if (P->clockExt) {  // following MIDI clock: show the incoming tempo
     const uint16_t ext = seq::externalBpm();
     if (ext) snprintf(buf, sizeof(buf), "%d", ext);
@@ -484,8 +528,8 @@ void drawTopBar() {
   } else {
     snprintf(buf, sizeof(buf), "%d", P->bpm);
   }
-  gfx::text(kTempo.x + 6, kTempo.y + 38, buf, tempoActive ? gfx::kInk : gfx::kWhite, kFontBig);
-  gfx::text(kTempo.x + 6 + int(strlen(buf)) * 16 + 2, kTempo.y + 38, P->clockExt ? "ext" : "bpm",
+  gfx::text(kTempo.x + 10, kTempo.y + 38, buf, tempoActive ? gfx::kInk : gfx::kWhite, kFontBig);
+  gfx::text(kTempo.x + 10 + int(strlen(buf)) * 16 + 2, kTempo.y + 38, P->clockExt ? "ext" : "bpm",
             tempoActive ? gfx::kInk : (P->clockExt ? kHi : gfx::kGrey), kFontTiny);
 
   const TrackConfig &t = cfg();
@@ -496,16 +540,15 @@ void drawTopBar() {
   const RGB fg = chipActive ? gfx::kInk : gfx::kWhite;
   gfx::circle(kChip.x + 13, kChip.y + 18, 6, trackColor());
   gfx::text(kChip.x + 24, kChip.y + 23, t.name, fg, kFontMid);
-  snprintf(buf, sizeof(buf), "P%d  ch %d", s_pat + 1, t.channel);
+  snprintf(buf, sizeof(buf), "pattern %d  ch %d", s_pat + 1, t.channel);
   gfx::text(kChip.x + 10, kChip.y + 41, buf, chipActive ? gfx::kInk : gfx::kGrey, kFontSmall);
 
-  for (int i = 0; i < kTabs; ++i) {
-    const Rect r = tabRect(i);
-    const bool active = shown == i || ((shown == V_KEY || shown == V_TOOLS) && i == V_TRACK) ||
-                        (shown == V_STEP && i == s_returnView) || (shown == V_AUTO && i == V_VEL);
-    if (active) gfx::fill(r.x, r.y, r.w, r.h, 14, kHi, 235);
-    else gfx::glass(r.x, r.y, r.w, r.h, 14);
-    gfx::iconCentered(*kTabIcons[i], r.cx(), r.cy(), active ? gfx::kInk : gfx::kWhite);
+  const int here = menuFor(s_view);
+  gfx::glass(kMenu.x, kMenu.y, kMenu.w, kMenu.h, 14, 40);
+  gfx::iconCentered(kIcon_menu, kMenu.x + 24, kMenu.cy(), gfx::kWhite);
+  if (here >= 0) {
+    gfx::iconCentered(*kMenuTable[here].icon, kMenu.x + 56, kMenu.cy(), kHi);
+    gfx::text(kMenu.x + 76, kMenu.cy() + 5, kMenuTable[here].name, gfx::kWhite, kFontMid);
   }
 }
 
@@ -1127,6 +1170,47 @@ void drawValue() {
   drawBigKey(valKeyRect(mid + 1, n), kIcon_steps, "done", true, gfx::kWhite);
 }
 
+// Centre of a wheel item: 12 o'clock first, then clockwise.
+void wheelPos(int i, int &x, int &y) {
+  const float a = i * (6.2831853f / kMenuItems);
+  x = kWheelX + int(lroundf(kWheelR * sinf(a)));
+  y = kWheelY - int(lroundf(kWheelR * cosf(a)));
+}
+
+// What the finger is on: an item, or the hub (kMenuClose).
+int menuAt(int x, int y) {
+  const int dx = x - kWheelX, dy = y - kWheelY;
+  if (dx * dx + dy * dy < kWheelHub * kWheelHub) return kMenuClose;
+  const float turn = atan2f(float(dx), float(-dy)) / 6.2831853f;  // -0.5 .. 0.5, 0 = up
+  return (int(lroundf(turn * kMenuItems)) + kMenuItems) % kMenuItems;
+}
+
+void drawMenu() {
+  const int hot = s_press.active && s_press.target == T_MENU ? s_press.index : kMenuNone;
+  const int here = menuFor(s_menuFrom);
+  for (int i = 0; i < kMenuItems; ++i) {
+    int x, y;
+    wheelPos(i, x, y);
+    const bool on = i == hot, dim = i == M_UNDO && s_undoPat < 0;
+    const int h = kWheelItem / 2;
+    if (on) gfx::fill(x - h, y - h, kWheelItem, kWheelItem, h, kHi, 255);
+    else gfx::glass(x - h, y - h, kWheelItem, kWheelItem, h, i == here ? 70 : 30);
+    const RGB fg = on ? gfx::kInk : (dim ? gfx::kGrey : gfx::kWhite);
+    gfx::iconCentered(*kMenuTable[i].icon, x, y - 7, i == here && !on ? kHi : fg, dim ? 90 : 255);
+    gfx::textCentered(x, y + 18, kMenuTable[i].name, fg, kFontTiny, 5);
+  }
+  // Hub: what letting go will do, readable past the finger.
+  const bool closing = hot == kMenuClose;
+  if (closing) gfx::fill(kWheelX - 60, kWheelY - 60, 120, 120, 60, gfx::kWhite, 235);
+  else gfx::glass(kWheelX - 60, kWheelY - 60, 120, 120, 60, 22);
+  if (hot >= 0) {
+    gfx::iconCentered(*kMenuTable[hot].icon, kWheelX, kWheelY - 14, kHi);
+    gfx::textCentered(kWheelX, kWheelY + 22, kMenuTable[hot].name, gfx::kWhite, kFontLarge, 12);
+  } else {
+    gfx::textCentered(kWheelX, kWheelY + 8, "close", closing ? gfx::kInk : gfx::kGrey, kFontLarge, 12);
+  }
+}
+
 void drawInfo() {
   gfx::glass(kDialog.x, kDialog.y, kDialog.w, kDialog.h, 20, 34, 60, 140);
   gfx::iconCentered(kIcon_info, kDialog.x + 28, kDialog.y + 30, gfx::kWhite);
@@ -1178,6 +1262,8 @@ void draw() {
   const uint32_t t1 = micros();
   if (s_view == V_INFO) {
     drawInfo();
+  } else if (s_view == V_MENU) {
+    drawMenu();
   } else {
     drawTopBar();
     s_phase[1] = micros() - t1;
@@ -1355,6 +1441,35 @@ void velPress(const touch::Point &p) {
     else if (s_lane) openView(V_AUTO);
     else toast("pick a lane first");
     s_dirty = true;
+  }
+}
+
+void openTools() {
+  s_eucHits = 0;
+  for (int i = 0; i < part().length; ++i) s_eucHits += stepOn(part().steps[i]);
+  s_eucRot = 0;
+  openView(V_TOOLS);
+}
+
+void menuChoose(int i) {
+  const View back = pageBehind(s_menuFrom);
+  switch (MenuId(i)) {
+    case M_PADS: openView(V_PADS); break;
+    case M_NOTES: openView(V_NOTES); break;
+    case M_VEL: s_lane = 0; openView(V_VEL); break;
+    case M_AUTO: s_lane = max(1, s_lane); openView(V_VEL); break;
+    case M_TRACK: openView(V_TRACK); break;
+    case M_TOOLS: openTools(); break;
+    case M_KEY: openView(V_KEY); break;
+    case M_TRACKS: s_returnView = back; openView(V_TRACKS); break;
+    case M_SONG: openView(V_SONG); break;
+    case M_FILES: openView(V_FILES); break;
+    case M_SETUP: s_returnView = back; openView(V_INFO); break;
+    case M_UNDO:
+      openView(s_menuFrom);
+      if (s_undoPat < 0) toast("nothing to undo");
+      else undo();
+      break;
   }
 }
 
@@ -1691,6 +1806,14 @@ void beginPress(const touch::Point &p) {
     return;
   }
 
+  if (s_view == V_MENU) {
+    s_press.target = T_MENU;
+    s_press.dragged = true;
+    s_press.index = menuAt(p.x, p.y);
+    s_dirty = true;
+    return;
+  }
+
   if (s_view == V_INFO) {
     if (kClockIn.hit(p.x, p.y, 3)) {
       P->clockExt ^= 1;
@@ -1741,16 +1864,15 @@ void beginPress(const touch::Point &p) {
         startField(F_BPM);
       }
     } else if (kChip.hit(p.x, p.y, 2)) {
-      const View from = s_view == V_VALUE ? s_valReturn : s_view;
       if (s_view == V_TRACKS) openView(s_returnView);
       else {
-        if (from != V_TRACKS) s_returnView = from;
+        s_returnView = pageBehind(s_view);
         openView(V_TRACKS);
       }
-    } else {
-      for (int i = 0; i < kTabs; ++i) {
-        if (tabRect(i).hit(p.x, p.y, 2)) openView(View(i));
-      }
+    } else if (kMenu.hit(p.x, p.y, 4)) {
+      s_menuFrom = s_view == V_VALUE ? s_valReturn : s_view;
+      openView(V_MENU);
+      s_press.target = T_MENU;  // keep the finger down and slide to pick in one move
     }
     return;
   }
@@ -1806,10 +1928,7 @@ void beginPress(const touch::Point &p) {
             break;
           case K_KEY: openView(V_KEY); break;
           case K_TOOLS:
-            s_eucHits = 0;
-            for (int i = 0; i < part().length; ++i) s_eucHits += stepOn(part().steps[i]);
-            s_eucRot = 0;
-            openView(V_TOOLS);
+            openTools();
             break;
           case K_SEND: sendProgramNow(); s_dirty = true; break;
           case K_MUTE: t.muted ^= 1; changed(); break;
@@ -1953,6 +2072,15 @@ void movePress(const touch::Point &p) {
       if (s_press.dragged) setValue(s_press.field, s_press.startValue + delta / dragScale(s_press.field));
       break;
     }
+    case T_MENU: {
+      if (!s_press.dragged && abs(p.x - s_press.x0) + abs(p.y - s_press.y0) > 30) s_press.dragged = true;
+      const int at = s_press.dragged ? menuAt(p.x, p.y) : kMenuNone;
+      if (at != s_press.index) {
+        s_press.index = at;
+        s_dirty = true;
+      }
+      break;
+    }
     case T_NUDGE: {  // hold to repeat, at a steady rate however long a redraw takes
       int steps = 0;
       while (s_evT - s_press.t0 > 400) {
@@ -1994,6 +2122,10 @@ void endPress() {
       [[fallthrough]];
     case T_NUDGE:
       if (s_press.field == F_PGM && getValue(F_PGM) != s_press.startValue && !seq::playing()) sendProgramNow();
+      break;
+    case T_MENU:  // a plain tap on the menu key leaves the wheel open
+      if (s_press.index == kMenuClose) openView(s_menuFrom);
+      else if (s_press.index >= 0) menuChoose(s_press.index);
       break;
     case T_KEYS:
       if (!s_press.dragged) {
@@ -2087,6 +2219,10 @@ void show(uint8_t view, uint8_t track) {
   selectTrack(track);
   if (view == V_VALUE) openValue(F_BPM);
   else if (view <= V_TOOLS || view == V_AUTO) openView(View(view));
+  else if (view == V_MENU) {
+    s_menuFrom = V_PADS;
+    openView(V_MENU);
+  }
   draw();
 }
 

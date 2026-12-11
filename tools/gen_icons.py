@@ -59,6 +59,10 @@ ICONS = [
     ("double", "double-alt-arrow-right-linear", 22),
     ("euclid", "pie-chart-2-linear", 22),
     ("theme", "palette-linear", 22),
+    ("menu", "hamburger-menu-linear", 22),
+    ("auto", "graph-new-linear", 22),
+    ("key", "music-note-slider-2-linear", 22),
+    ("setup", "settings-linear", 22),
 ]
 
 

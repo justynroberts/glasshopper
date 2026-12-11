@@ -14,7 +14,7 @@ Current state: 16 tracks × 16 patterns, up to 64 steps per track with a per-tra
 pio run                                  # build (env jc3248w535)
 pio run -t upload                        # flash over USB MIDI, no buttons (see below)
 PLATFORMIO_BUILD_FLAGS=-DSELFTEST pio run -t upload   # sends C4 every second, for testing MIDI
-.venv/bin/python tools/screenshot.py out.png [view track]  # grab the screen over MIDI (view: 0 pads, 1 notes, 2 velocity, 3 track, 4 song, 5 files, 6 tracks, 7 setup, 8 key, 9 step, 10 tools, 11 tempo panel; add 64 to track for the flat theme, 32 for glass)
+.venv/bin/python tools/screenshot.py out.png [view track]  # grab the screen over MIDI (view: 0 pads, 1 notes, 2 velocity, 3 track, 4 song, 5 files, 6 tracks, 7 setup, 8 key, 9 step, 10 tools, 11 tempo panel, 12 automation setup, 13 menu wheel; add 64 to track for the flat theme, 32 for glass)
 python3 tools/gen_icons.py <iconify solar icons.json> > src/icons.h   # after changing the icon list
 pio run -e diag -t upload --upload-port /dev/cu.usbmodemXXXX   # USB-Serial/JTAG build with Serial logs, no MIDI
 ```
@@ -35,13 +35,13 @@ The Homebrew `esptool` is broken (dead Python path). Use PlatformIO's bundled on
 - `src/display.*`: GFX Library for Arduino 1.6.5. `Arduino_ESP32QSPI` feeds `Arduino_AXS15231B` (the `type1` init table), behind a full-frame `Arduino_Canvas` in PSRAM. The AXS15231B doesn't handle partial updates reliably, so always draw into the canvas and push the whole frame with `display::flush()`.
 - `src/touch.*`: reads the AXS15231B's built-in touch with an 11-byte command (`B5 AB A5 5A 00 00 00 08 ...`) and an 8-byte report, then maps native portrait coordinates to the rotated screen. Rotation 1 (landscape) is confirmed on the hardware.
 - `src/midi_out.h`: the transport-agnostic `MidiOut` interface (`send`, `poll`, `stats`, plus helpers). The sequencer must only talk to this interface. `UsbMidiOut` (`midi_usb.cpp`) is the transport today; USB host, BLE and TRS can be added as further implementations. `NullMidiOut` (`midi_null.cpp`) logs to Serial in the `diag` build.
-- `src/pattern.*`: the data model. A `Project` holds 16 `TrackConfig`s (name, type, channel, note, mute, program; shared by every pattern), 16 `PatternData`s (per track: length 1–64, rate, 64 steps) and the chain. Every step carries its own note; drum tracks keep all their step notes on `TrackConfig::note`. The structure is shared between cores with byte-sized fields and no locks. It is ~66 KB and lives in internal RAM. Fields added after v4 go at the end of `Project` (zero = default, take bytes from `reserved`), so older, shorter saves still load; `kProjectMinSize` is the v4 size.
+- `src/pattern.*`: the data model. A `Project` holds 16 `TrackConfig`s (name, type, channel, note, mute, program; shared by every pattern), 16 `PatternData`s (per track: length 1–64, rate, 64 steps) and the chain. Every step carries its own note; drum tracks keep all their step notes on `TrackConfig::note`. The structure is shared between cores with byte-sized fields and no locks. Automation is two lanes per track per pattern (`PatternAuto`, value + 1 per step, 0 = no point), next to `patterns` in `Project`: copy, clear or undo a pattern with both (`PatternCopy`, `grab`, `put`, `clearPattern`). It is ~99 KB and lives in internal RAM. Fields added after v4 go at the end of `Project` (zero = default, take bytes from `reserved`), so older, shorter saves still load; `kProjectMinSize` is the v4 size.
 - `src/sequencer.*`: an esp_timer at 96 PPQN wakes a task pinned to core 0, which is the only regular sender of MIDI: notes and scheduled note-offs, clock at 24 PPQN, Start/Stop, program changes (sent on Play and on request) and UI previews, which arrive through a queue. It also reads MIDI input (`MidiOut::poll`, on this task so clock timing doesn't wait for the UI). With `clockExt`, incoming F8 drives the engine (4 engine ticks each) and FA/FB/FC start, continue and stop; otherwise it sends clock and Start/Stop unless `clockOutOff`. Each track steps at its own rate; swing delays every odd step. A pattern lasts as long as its longest track; at its end, song mode moves along the chain and loop mode switches to a queued pattern.
 - `src/storage.*`: the project goes to LittleFS (the `spiffs` partition; it is too big for NVS) two seconds after the last edit, and never while playing, because flash writes stall both cores. Bump `kFormat` when `Project` changes.
 - `src/sdcard.*`: the TF card on SPI3 (CS 10, MOSI 11, SCK 12, MISO 13; confirmed on hardware). Files are `/cydsynth/p01.cyd`…`p16.cyd`: the header `CYDS` + version + size (LE32), then the raw `Project`. Bump `kVersion` with `kFormat`.
 - `src/gfx.*`: compositing on the canvas framebuffer: the backdrop, glass panels, antialiased circles/arcs and tinted icon masks. The canvas is at rotation 1, so screen (x, y) is `fb[x*320 + 319-y]`.
 - `src/icons.h`: generated Solar alpha masks. Don't edit by hand.
-- `src/ui.cpp`: the top bar and the views (pads, notes, velocity, track, song, files, tracks, info), with all touch handling. Don't name a helper `sq`: Arduino.h defines it as a macro. Redraws are full-frame, on change or on each playhead step.
+- `src/ui.cpp`: the top bar (play, tempo, track, menu), the menu wheel and the views (pads, notes, velocity/automation, track, song, files, tracks, info and the editors), with all touch handling. Don't name a helper `sq`: Arduino.h defines it as a macro. Redraws are full-frame, on change or on each playhead step.
 - `src/main.cpp`: setup, plus the loop on core 1: MIDI input, UI, NVS autosave and the SysEx test hooks.
 - The MIDI writes in `midi_usb.cpp` are serialised by a mutex, so the screenshot SysEx stream is never split by note messages. Hosts treat a split SysEx as corrupted.
 
@@ -49,7 +49,13 @@ The Homebrew `esptool` is broken (dead Python path). Use PlatformIO's bundled on
 
 `01` reboots to the bootloader, `02` sends a screenshot (one message per column), `04 <view> <track>` switches the UI, `05` replies with a MIDI-in report (`tools/midi_report.py`), and `07 <x lo> <x hi> <y lo> <y hi> <down>` injects a touch (`tools/touch.py X Y`). With 04 and 07 together, a script can drive the UI and listen for the MIDI it sends. Details are in `src/midi_out.h`.
 
+## Automation
+
+A lane sends a control change at each step that has a point; a smooth lane (the default) also sends the values in between, worked out every second engine tick. Lane defaults are CC 74 and CC 71; `Project::autoCc` holds the per-track choice plus the "stepped" bit. No published CC list was found for the FM-1, so don't assume it answers to CC 74.
+
 ## UI rules
+
+- Navigation: one menu key opens a 12-item wheel (`V_MENU`, `kMenuTable`, `menuChoose`). Tap an item, or slide from the key and let go; the hub names what letting go will do. New pages go on the wheel, not in the top bar.
 
 - Touch targets: at least about 55×50 px. Knob rows answer anywhere in their column; strips of small cells are display-only. Hold (450 ms) opens detail editors, and the hold shows a filling bar.
 - A tap must never change a value by itself. Tapping a knob opens the value panel (`V_VALUE`: -1/+1 and larger steps, hold to repeat, reset, done); only a drag of more than 14 px changes it in place. Tempo always opens the panel, so a finger that slides off it can't reach another control.
@@ -59,4 +65,4 @@ The Homebrew `esptool` is broken (dead Python path). Use PlatformIO's bundled on
 - Big edits (clear, paste, random, euclid, shift, double) call `snapshot()` first so **undo** can restore them, and confirm with a `toast()`.
 - `Step::flags` packs on, repeats and chance; use the helpers in `pattern.h`, never the raw byte.
 
-Follow `DESIGN.md` (glass instrument: per-track colour, Solar icons, Spleen type). After any UI change, capture every view with `tools/screenshot.py` and look at them before calling it done. The info tab with the FintonLabs credit and the Solar CC BY credit must stay reachable from every screen.
+Follow `DESIGN.md` (glass instrument: per-track colour, Solar icons, Spleen type). After any UI change, capture every view with `tools/screenshot.py` and look at them before calling it done. The setup page with the FintonLabs credit and the Solar CC BY credit must stay reachable from every screen.
